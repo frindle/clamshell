@@ -3,6 +3,14 @@ import CryptoKit
 import CommonCrypto
 import OpenDirectory
 
+// membership.h is not part of the Swift Darwin module, so bind the two libSystem
+// symbols directly. ID_TYPE_USERNAME is 4 in <membership.h>.
+@_silgen_name("mbr_identifier_to_uuid")
+private func mbr_identifier_to_uuid(_ idType: Int32, _ identifier: UnsafeRawPointer, _ size: Int, _ uu: UnsafeMutablePointer<UInt8>) -> Int32
+@_silgen_name("mbr_check_service_membership")
+private func mbr_check_service_membership(_ uu: UnsafePointer<UInt8>, _ service: UnsafePointer<CChar>, _ isMember: UnsafeMutablePointer<Int32>) -> Int32
+private let ID_TYPE_USERNAME: Int32 = 4
+
 /// Modular exponentiation for the Diffie-Hellman step of Apple Remote Desktop
 /// authentication, by Montgomery multiplication on 32-bit limbs. The modulus
 /// must be odd (a prime here).
@@ -246,7 +254,7 @@ struct OpenDirectoryAuthenticator: RFBAuthenticator {
     /// "All users") lets everyone in; any other failure refuses.
     static func serviceAllows(user: String, service: String) -> Bool {
         var uuid = [UInt8](repeating: 0, count: 16)
-        let found = user.withCString { mbr_identifier_to_uuid(ID_TYPE_USERNAME, $0, strlen($0), &uuid) }
+        let found = user.withCString { mbr_identifier_to_uuid(ID_TYPE_USERNAME, $0, Int(strlen($0)), &uuid) }
         guard found == 0 else { return false }
         var member: Int32 = 0
         let result = mbr_check_service_membership(uuid, service, &member)
