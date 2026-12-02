@@ -841,7 +841,13 @@ struct ContentView: View {
                                 Text(e).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
                             }
                         }
-                    case .failed(let reason): Text(reason).font(.footnote).foregroundStyle(.red)
+                    case .failed(let reason):
+                        VStack(spacing: 6) {
+                            Text(reason).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                            if client.gaveUp {
+                                Button("Try Again") { client.tryAgain() }.buttonStyle(.bordered)
+                            }
+                        }
                     default: EmptyView()
                     }
                     UnlockDiskSection()

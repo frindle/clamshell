@@ -432,6 +432,10 @@ screen and the login window are served by the login-window helper instead (see
   can type your password there.
 - On unlock, the banner clears itself and the video resumes on its own through
   the client's existing auto-reconnect — no extra step.
+- Auto-reconnect gives up after 2 minutes and at least 6 failed attempts, shows why, and offers
+  "Try Again"; it also tries once more when the network changes or you return to the app or tab.
+  If HEVC shows no picture within 8 seconds (or the decoder keeps failing), the iOS viewer
+  reconnects with H.264 for that Mac until the app is relaunched.
 
 Whether capture and typing at the lock screen work on a given Mac is decided by
 the probe (`clamshell loginwindow-probe`, below), not assumed.

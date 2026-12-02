@@ -137,14 +137,17 @@ final class VideoUIView: UIView, UIKeyInput {
     }
 
     func enqueue(_ sample: CMSampleBuffer) {
-        if displayLayer.status == .failed {
+        let layerFailed = displayLayer.status == .failed
+        if layerFailed {
             // The layer wraps the hardware VTDecompressionSession; its error is
             // the only decode diagnostic iOS exposes. Log it before recovering.
             clogViewer("decode: AVSampleBufferDisplayLayer FAILED: \(displayLayer.error?.localizedDescription ?? "unknown error") — flushing and requesting keyframe")
             displayLayer.flush()
             client?.requestKeyframe()
+            client?.noteDecodeFailure()
         }
         displayLayer.enqueue(sample)
+        if !layerFailed { client?.noteFrameDisplayed() }
     }
 
     /// Maps a touch point into normalized video coordinates, accounting for
