@@ -247,7 +247,7 @@ struct OpenDirectoryAuthenticator: RFBAuthenticator {
             let node = try ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication))
             let record = try node.record(withRecordType: kODRecordTypeUsers, name: user, attributes: nil)
             try record.verifyPassword(password)
-            let name = record.recordName
+            let name: String = record.recordName
             guard Self.serviceAllows(user: name, service: service) else { return false }
             return Self.mayControl(user: name, consoleUser: Self.consoleUserName(), isAdmin: Self.isAdmin(name))
         } catch {
