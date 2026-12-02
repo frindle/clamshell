@@ -20,6 +20,15 @@ enum HostDeviceSettings {
         set { UserDefaults.standard.set(newValue, forKey: filesKey) }
     }
 
+    static let curtainKey = "curtainEnabled"
+
+    /// True: the Mac's own screens show black while a remote session streams.
+    /// Off unless the user turns it on, so it does not use `flag`.
+    static var curtainEnabled: Bool {
+        get { (UserDefaults.standard.object(forKey: curtainKey) as? Bool) ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: curtainKey) }
+    }
+
     /// False: every peripheral attach is answered with status 4, and the ones
     /// attached are removed with status 4.
     static var peripheralsEnabled: Bool {

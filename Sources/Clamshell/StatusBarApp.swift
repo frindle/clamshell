@@ -110,6 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateIcon()
         rebuildMenu()
 
+        // The curtain follows the connected-device count, which drops on every
+        // way a session can end (see DisplayWake).
+        DisplayWake.shared.onHolderCountChange = { Curtain.setSessionCount($0) }
+
         coordinator.onStateChange = { [weak self] state in
             guard let self else { return }
             if state == .idle {
@@ -267,7 +271,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `recoverOrphanedMirrors()` exists to clean up after. Can't help with
     /// a crash or force-quit (nothing runs then, by definition) — that's
     /// what the launch-time recovery sweep is for.
+    @MainActor
     func applicationWillTerminate(_ notification: Notification) {
+        Curtain.shared.lower()
         guard coordinator.state != .idle else { return }
         clog("quitting while collapsed — restoring before exit")
         coordinator.restore()
@@ -534,6 +540,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         receiveFiles.state = HostDeviceSettings.filesEnabled ? .on : .off
         receiveFiles.target = self
         menu.addItem(receiveFiles)
+
+        // Black screens on this Mac while someone is connected remotely.
+        let curtain = NSMenuItem(title: "Blank This Mac's Screens During Remote Sessions", action: #selector(toggleCurtain), keyEquivalent: "")
+        curtain.state = HostDeviceSettings.curtainEnabled ? .on : .off
+        curtain.target = self
+        menu.addItem(curtain)
 
         // Game controllers attached to a connected device act as keys and the
         // pointer here; each can be removed, and all can be turned off.
@@ -898,6 +910,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleReceiveFiles() {
         HostDeviceSettings.filesEnabled.toggle()
+        rebuildMenu()
+    }
+
+    @objc private func toggleCurtain() {
+        HostDeviceSettings.curtainEnabled.toggle()
+        Curtain.refresh()
         rebuildMenu()
     }
 

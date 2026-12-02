@@ -664,6 +664,10 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     }
                     let scDisplay = found.0
                     let resolvedDisplayID = found.1
+                    // Curtain windows (if up) must not be in the capture; the
+                    // window list is fetched fresh so they are in it.
+                    let curtainContent = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    let curtainWindows = curtainContent.map { Curtain.excludedWindows(in: $0) } ?? []
 
                     // Native pixel resolution and refresh rate — no scaling in
                     // the capture path; the encoder sees exactly what the
@@ -672,7 +676,7 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     pxWidth = mode?.pixelWidth ?? scDisplay.width
                     pxHeight = mode?.pixelHeight ?? scDisplay.height
                     if let rate = mode?.refreshRate, rate > 0 { refresh = rate } else { refresh = 60 }
-                    filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+                    filter = SCContentFilter(display: scDisplay, excludingWindows: curtainWindows)
                     capturedDisplayID = resolvedDisplayID
                 case .window(let windowID):
                     // Window Handoff (PROTOCOL.md): explicit-selection v1, no
@@ -729,6 +733,9 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     self.sessionHeightPx = pxHeight
                     self.sessionRefresh = refresh
                     self.stream = stream
+                    // The curtain may have gone up while this capture was
+                    // being built, after its window list was read.
+                    if !Curtain.windowNumbers().isEmpty { self.curtainChanged() }
                     if let audioEncoder {
                         audioEncoder.onEncodedPacket = { [weak self] aac in
                             self?.queue.async {
@@ -826,6 +833,25 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     /// for a few seconds before giving up.
     func displaySizeMayHaveChanged() {
         queue.async { [self] in checkDisplaySize(retriesLeft: 6) }
+    }
+
+    /// The curtain went up, down or moved. A capture already running was
+    /// built with the old window list, so give it a new filter. Called by
+    /// StreamFleet from any queue.
+    func curtainChanged() {
+        queue.async { [self] in
+            guard case .display = source, let stream, let did = captureDisplayID, connection != nil else { return }
+            Task {
+                do {
+                    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                    guard let display = content.displays.first(where: { $0.displayID == did }) else { return }
+                    let filter = SCContentFilter(display: display, excludingWindows: Curtain.excludedWindows(in: content))
+                    try await stream.updateContentFilter(filter)
+                } catch {
+                    clog("STREAM: could not update the capture filter for the curtain (\(error))")
+                }
+            }
+        }
     }
 
     private func checkDisplaySize(retriesLeft: Int) {
@@ -1268,6 +1294,11 @@ final class StreamFleet {
     /// the connected client keeps streaming. Safe to call often.
     func displaySizeChanged() {
         for s in servers { s.displaySizeMayHaveChanged() }
+    }
+
+    /// The curtain changed: every running capture re-reads its window list.
+    func curtainChanged() {
+        for s in servers { s.curtainChanged() }
     }
 
     /// Collapse/restore reconfigures displays several times over ~2s;

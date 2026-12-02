@@ -371,6 +371,15 @@ announcement off with **Announce on Local Network** in the same menu, or
 ask once whether Clamshell may find devices on the local network; saying no
 only stops the announcement.
 
+**Curtain mode.** Turn on **Blank This Mac's Screens During Remote Sessions**
+in the menu bar and the Mac's own physical screens show black (with a short
+"This Mac is being used remotely." notice) while at least one device is
+connected; it comes down when the last one leaves, however the session ends.
+Off by default. The curtain is left out of the stream, so the remote user
+still sees the real desktop. It is a privacy screen, not a lock: the local
+keyboard and mouse are not blocked. Clamshell's virtual displays are not
+covered.
+
 `stream` needs **Screen Recording** permission. The iOS client is the
 `ClamshellViewer/` Xcode project (SwiftUI, `AVSampleBufferDisplayLayer`,
 touch → mouse forwarding) — one universal app, single target/scheme
@@ -620,6 +629,9 @@ form.
 
 ### Unreleased
 
+- **Curtain mode.** An opt-in menu switch, "Blank This Mac's Screens During
+  Remote Sessions", blacks out the Mac's physical screens while a device is
+  connected. Not a lock; local input still works.
 - **Approve new devices from a phone.** With "Approve New Devices from a
   Phone (Pushover)" on in the Devices menu, each newly waiting device sends one
   Pushover notification with a one-time link (10 minutes, one device). The
