@@ -35,6 +35,13 @@ enum RemoteAccessSwitch {
         return resolve(out.flatMap { parse(printDisabled: $0) })
     }
 
+    /// The switch for the RFB server: unlike `isEnabled`, a probe that fails or
+    /// times out reads as off, because this gate faces the network.
+    static func isEnabledFailClosed() -> Bool {
+        guard let out = ProcessRun.capture("/bin/launchctl", ["print-disabled", "system"], timeout: 3) else { return false }
+        return resolve(parse(printDisabled: out))
+    }
+
     /// What a gate does with a session that is asking in, or already open.
     enum Decision: Equatable {
         case admit
@@ -106,5 +113,37 @@ final class RemoteAccessWatcher {
         last = now
         clog(line)
         NotificationCenter.default.post(name: RemoteAccessSwitch.didChange, object: nil)
+    }
+}
+
+/// Remembers the switch for a few seconds so an unauthenticated connection never
+/// costs a process spawn. A failed read is remembered as off too.
+final class RemoteAccessCache {
+    private let lock = NSLock()
+    private let ttl: TimeInterval
+    private let now: () -> TimeInterval
+    private let read: () -> Bool
+    private var value = false
+    private var readAt: TimeInterval?
+
+    init(ttl: TimeInterval = 5,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         read: @escaping () -> Bool = { RemoteAccessSwitch.isEnabledFailClosed() }) {
+        self.ttl = ttl
+        self.now = now
+        self.read = read
+    }
+
+    func isEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let t = now()
+        if let at = readAt, t - at < ttl { return value }
+        value = read()
+        readAt = t
+        return value
+    }
+
+    func invalidate() {
+        lock.lock(); readAt = nil; lock.unlock()
     }
 }

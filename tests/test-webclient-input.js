@@ -1,7 +1,7 @@
 // Tests for Sources/Clamshell/Resources/webclient/input.js and audio.js
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { HeldKeys, isModifier, reconnectDelay, frameAction } from '../Sources/Clamshell/Resources/webclient/input.js';
+import { HeldKeys, isModifier, reconnectDelay, shouldGiveUp, frameAction } from '../Sources/Clamshell/Resources/webclient/input.js';
 import { scheduleAt, AAC_CONFIG, audioSupported } from '../Sources/Clamshell/Resources/webclient/audio.js';
 
 test('a plain keyup releases just that key', () => {
@@ -36,6 +36,12 @@ test('releaseAll lets go of keys before modifiers and empties the set', () => {
 test('isModifier', () => {
   for (const c of ['ShiftLeft', 'ControlRight', 'AltLeft', 'MetaRight', 'CapsLock']) assert.ok(isModifier(c), c);
   for (const c of ['KeyA', 'Tab', 'Escape', 'F1']) assert.ok(!isModifier(c), c);
+});
+
+test('shouldGiveUp needs both 6 attempts and 2 minutes', () => {
+  assert.strictEqual(shouldGiveUp(6, 0, 120000), true);
+  assert.strictEqual(shouldGiveUp(5, 0, 600000), false);
+  assert.strictEqual(shouldGiveUp(20, 0, 119999), false);
 });
 
 test('reconnectDelay backs off 1,2,4,8 then caps at 10', () => {
@@ -212,4 +218,22 @@ test('capability bit positions match PROTOCOL.md', () => {
     approvalRequired: 1, relativeMouse: 2, textInput: 4, extraButtons: 8,
     deviceApproval: 16, fileTransfer: 32, peripherals: 64, restart: 128, loginCredentials: 256,
   });
+});
+
+import { codeToMacVK } from '../Sources/Clamshell/Resources/webclient/keymap.js';
+
+test('browser keypad keys match the iOS KeyMap.swift keypad table', () => {
+  // HID usage -> KeyboardEvent.code for the keypad block (USB HID usage table 0x07).
+  const hidToCode = {
+    0x53: 'NumLock', 0x54: 'NumpadDivide', 0x55: 'NumpadMultiply', 0x56: 'NumpadSubtract',
+    0x57: 'NumpadAdd', 0x58: 'NumpadEnter', 0x59: 'Numpad1', 0x5A: 'Numpad2', 0x5B: 'Numpad3',
+    0x5C: 'Numpad4', 0x5D: 'Numpad5', 0x5E: 'Numpad6', 0x5F: 'Numpad7', 0x60: 'Numpad8',
+    0x61: 'Numpad9', 0x62: 'Numpad0', 0x63: 'NumpadDecimal', 0x67: 'NumpadEqual',
+  };
+  const swift = readFileSync(new URL('../ClamshellViewer/Sources/KeyMap.swift', import.meta.url), 'utf8');
+  const ios = {};
+  for (const [, hid, vk] of swift.matchAll(/0x([0-9A-F]{2}):\s*(\d+)/g)) ios[parseInt(hid, 16)] = Number(vk);
+  for (const [hid, code] of Object.entries(hidToCode)) {
+    assert.strictEqual(codeToMacVK[code], ios[hid], `${code} (HID 0x${Number(hid).toString(16)})`);
+  }
 });
