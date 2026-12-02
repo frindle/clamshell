@@ -1,7 +1,7 @@
 // Tests for Sources/Clamshell/Resources/webclient/input.js and audio.js
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { HeldKeys, isModifier, reconnectDelay, frameAction } from '../Sources/Clamshell/Resources/webclient/input.js';
+import { HeldKeys, isModifier, reconnectDelay, shouldGiveUp, frameAction } from '../Sources/Clamshell/Resources/webclient/input.js';
 import { scheduleAt, AAC_CONFIG, audioSupported } from '../Sources/Clamshell/Resources/webclient/audio.js';
 
 test('a plain keyup releases just that key', () => {
@@ -36,6 +36,12 @@ test('releaseAll lets go of keys before modifiers and empties the set', () => {
 test('isModifier', () => {
   for (const c of ['ShiftLeft', 'ControlRight', 'AltLeft', 'MetaRight', 'CapsLock']) assert.ok(isModifier(c), c);
   for (const c of ['KeyA', 'Tab', 'Escape', 'F1']) assert.ok(!isModifier(c), c);
+});
+
+test('shouldGiveUp needs both 6 attempts and 2 minutes', () => {
+  assert.strictEqual(shouldGiveUp(6, 0, 120000), true);
+  assert.strictEqual(shouldGiveUp(5, 0, 600000), false);
+  assert.strictEqual(shouldGiveUp(20, 0, 119999), false);
 });
 
 test('reconnectDelay backs off 1,2,4,8 then caps at 10', () => {

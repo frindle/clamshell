@@ -391,7 +391,10 @@ struct ControlContentView: View {
                     .frame(maxWidth: 420)
                     .foregroundStyle(.gray)
                 if case .failed(let reason) = client.status {
-                    Text(reason).font(.footnote).foregroundStyle(.red)
+                    Text(reason).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                    if client.gaveUp {
+                        Button("Try Again") { client.tryAgain() }.buttonStyle(.bordered)
+                    }
                 } else if let e = client.lastError {
                     Text(e).font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center)
                 }

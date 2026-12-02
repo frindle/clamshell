@@ -4,7 +4,7 @@
 // Clipboard API + the existing /clipboard HTTP bridge sync the pasteboard.
 //
 // Mirrors ClamshellViewer/Sources/StreamClient.swift's behavior: reconnect
-// forever with capped exponential backoff, request H.264 for browser
+// with capped exponential backoff (giving up after 2 minutes), request H.264 for browser
 // compatibility (see WebServer.swift's streamBridge doc comment for why),
 // verify decode support before committing, and surface the same banners the
 // native client shows (software encoding, host locked).
@@ -17,7 +17,7 @@ import {
   helloPayload, clientDisplaysPayload, attachResizeReporter, loadPrefs, savePrefs, normalizePrefs, parseSize, SIZE_PRESETS, pickCodec, parseLockState,
 } from '/client/hello.js';
 import {
-  HeldKeys, reconnectDelay, frameAction, ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue,
+  HeldKeys, reconnectDelay, shouldGiveUp, frameAction, ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue,
   CAP, hostHas, setHostCapabilities, protocolButton, claimsButton,
   encodeMouseMove, encodeMouseButton, encodeKey, encodeScroll, encodeMouseRelative, encodeButtonAtCursor,
 } from '/client/input.js';
@@ -80,11 +80,13 @@ const soundBtn = document.getElementById('soundBtn');
 
 function showStatus(text) {
   statusText.textContent = text;
+  const ta = document.getElementById('tryAgain'); if (ta) ta.remove(); // giveUp() adds it after this call
   statusEl.style.display = 'flex';
   canvas.classList.add('stale'); // keep the last picture, dimmed, behind the message
 }
 function hideStatus() {
   const ul = document.getElementById('unlockLink'); if (ul) ul.remove();
+  const ta = document.getElementById('tryAgain'); if (ta) ta.remove();
   statusEl.style.display = 'none';
   canvas.classList.remove('stale');
 }
@@ -201,6 +203,9 @@ function beF32(buf, off) { return new DataView(buf.buffer, buf.byteOffset + off,
 
 let ws = null;
 let reconnectAttempt = 0;
+let firstFailureAt = 0; // when the current run of failed attempts began
+let lastReason = '';
+let gaveUp = false;
 let wantConnection = true;
 let reconnectTimer = null;
 let countdownTimer = null;
@@ -333,6 +338,7 @@ function onFlowEnd(conn, end, reason) {
   for (const t of Object.values(conn.timers)) clearTimeout(t);
   conn.timers = {};
   conn.end = end;
+  lastReason = reason || '';
   console.warn('[Clamshell] connection ended:', end.kind, '-', reason);
   try { conn.sock.close(); } catch (e) { /* ignore */ }
   if (end.kind === 'stop') {
@@ -371,7 +377,12 @@ function scheduleReconnect({ delay = null, quiet = false } = {}) {
   if (!wantConnection || reconnectTimer) return;
   resetSessionState();
   let left;
-  if (delay === null) { reconnectAttempt++; left = reconnectDelay(reconnectAttempt); } // 1,2,4,8,10,10s…
+  if (delay === null) {
+    reconnectAttempt++;
+    if (reconnectAttempt === 1) firstFailureAt = Date.now();
+    if (shouldGiveUp(reconnectAttempt, firstFailureAt, Date.now())) { giveUp(); return; }
+    left = reconnectDelay(reconnectAttempt); // 1,2,4,8,10,10s…
+  }
   else left = delay;
   const offline = navigator.onLine === false;
   const text = () => offline
@@ -389,6 +400,24 @@ function scheduleReconnect({ delay = null, quiet = false } = {}) {
       ? 'Not answering. If the Mac restarted, its disk may be waiting to be unlocked.'
       : 'Not answering. If the Mac restarted: Unlock from the iPad/Windows app.');
     showUnlockLink();
+  }
+}
+
+// No timer is left running: only the button, or the network/tab coming back, starts another attempt.
+function giveUp() {
+  gaveUp = true;
+  clearInterval(countdownTimer); countdownTimer = null;
+  showStatus(`Couldn't reach ${location.host} for 2 minutes.${lastReason ? ' ' + lastReason : ''}`);
+  {
+    const b = document.createElement('button');
+    b.id = 'tryAgain'; b.textContent = 'Try again';
+    b.style.cssText = 'margin-left:12px;pointer-events:auto;';
+    b.addEventListener('click', () => {
+      gaveUp = false; reconnectAttempt = 0; firstFailureAt = 0;
+      showStatus('Reconnecting…');
+      connect();
+    });
+    statusText.after(b);
   }
 }
 
@@ -410,15 +439,20 @@ function showUnlockLink() {
 // the connection will work now: the network just came back, or the user
 // just returned to the tab.
 function reconnectNow() {
+  if (gaveUp && wantConnection) {
+    // One more attempt, keeping the count: if it fails the page gives up again at once.
+    gaveUp = false;
+    showStatus('Reconnecting…');
+    connect();
+    return;
+  }
   if (!reconnectTimer || !wantConnection) return;
   showStatus('Reconnecting…');
   connect();
 }
 window.addEventListener('online', reconnectNow);
 
-// Retries forever regardless of tab visibility (no explicit disconnect UI) —
-// navigating away / closing the tab is what actually stops it, matching the
-// native client's "retries forever until user disconnects" contract.
+// Retries stop after 2 minutes and 6 attempts of failures (giveUp above), as in the native client.
 
 let lastSentAt = Date.now();
 // Everything the page sends goes through the flow: it drops messages until the
@@ -623,7 +657,6 @@ function renderAuthState(conn, s) {
 
 function onConnected() {
   hideCard();
-  reconnectAttempt = 0;
   showStatus('Connected — waiting for video…');
 }
 
@@ -829,6 +862,7 @@ function drawFrame(frame) {
   if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
   ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
   framesDrawn++;
+  reconnectAttempt = 0; firstFailureAt = 0; // video is showing: the next drop starts a new run
   if (statusEl.style.display !== 'none') hideStatus();
 }
 

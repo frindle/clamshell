@@ -1,6 +1,7 @@
 import Foundation
 import CoreMedia
 import UIKit
+import Network
 
 // WebSocket protocol client shared by both UIs of the universal iOS app (the
 // iPad viewer and the iPhone control surface): connect, parse framed messages, assemble
@@ -142,7 +143,31 @@ final class StreamClient: ObservableObject {
     // Retained connection parameters for automatic reconnection.
     private var connectHost: String?
     private var wantConnection = false
+    /// Consecutive failed attempts since the stream last showed video, and when
+    /// the first of them failed (the run). Main thread only.
     private var reconnectAttempt = 0
+    private var firstFailureAt: Date?
+    /// True after the client stopped retrying (see `giveUp`). The UI offers "Try Again".
+    @Published private(set) var gaveUp = false
+    private static let giveUpAfter: TimeInterval = 120
+    private static let giveUpMinAttempts = 6
+
+    /// Macs (saved Mac id, or the dialled URL) that fell back to H.264, until the app is relaunched.
+    private static var h264Macs = Set<String>()
+    /// Whether the HELLO of this connection asked for HEVC.
+    private var helloAskedHEVC = false
+    private var videoWatchdog: DispatchWorkItem?
+    private let shownLock = NSLock()
+    private var frameShown = false
+    private var decodeFailures: [TimeInterval] = []
+    private static let noVideoTimeout: TimeInterval = 8
+    private static let decodeFailureLimit = 3
+    private static let decodeFailureWindow: TimeInterval = 10
+
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSatisfied: Bool?
+    private var lastPathInterface: NWInterface.InterfaceType?
+    private var foregroundObserver: NSObjectProtocol?
     /// Last clipboard text seen in either direction — breaks the echo loop.
     private var lastClipboard: String?
 
@@ -178,6 +203,11 @@ final class StreamClient: ObservableObject {
     /// ws:// / wss:// URL (Cloudflare Tunnel: wss://mac.example.com/stream).
     func connect(host: String) {
         wantConnection = true
+        gaveUp = false
+        reconnectAttempt = 0
+        firstFailureAt = nil
+        decodeFailures = []
+        startRecoveryWatch()
         lastError = nil
         authState = nil
         flowCarry = FlowCarry()
@@ -345,7 +375,9 @@ final class StreamClient: ObservableObject {
         helloMade = true
         helloReport = currentDisplayReport
         awaitingHelloAck = true
-        return StreamMessage.hello(requestedCodec: .hevc, displayInfo: displayInfoPayload,
+        let codec: StreamCodec = Self.h264Macs.contains(macKey) ? .h264 : .hevc
+        helloAskedHEVC = codec == .hevc
+        return StreamMessage.hello(requestedCodec: codec, displayInfo: displayInfoPayload,
                                    secondSize: secondSizePayload)
     }
 
@@ -433,7 +465,7 @@ final class StreamClient: ObservableObject {
         authState = state
         heldAlarm = DialPlanFlow.held(after: state, heldAlarm)
         if case let .connected(verified, _) = state {
-            reconnectAttempt = 0
+            // The count restarts when video shows (`streamIsShowing`), not here.
             clogViewer(verified ? "connected and verified" : "connected, NOT verified")
         }
     }
@@ -587,6 +619,9 @@ final class StreamClient: ObservableObject {
         wantConnection = false
         connectHost = nil
         reconnectAttempt = 0
+        firstFailureAt = nil
+        gaveUp = false
+        stopRecoveryWatch()
         teardownSocket()
         status = .idle
         videoSize = .zero
@@ -642,8 +677,141 @@ final class StreamClient: ObservableObject {
         }
         awaitingHelloAck = false
         helloMade = false
+        videoWatchdog?.cancel()
+        videoWatchdog = nil
+        decodeFailures = []
+        shownLock.lock(); frameShown = false; shownLock.unlock()
         hostCapabilities = []
         audio?.stop()
+    }
+
+    // MARK: Codec fallback
+
+    /// The key the H.264 choice is remembered under: the saved Mac's id, else the dialled URL.
+    private var macKey: String { pickedHostId ?? pickedURL ?? connectHost ?? "" }
+
+    /// Main thread: this stream cannot start with HEVC, so reconnect asking for H.264.
+    /// Not a failed attempt: it does not count toward giving up.
+    private func fallBackToH264(_ reason: String) {
+        guard wantConnection, current != nil, helloAskedHEVC else { return }
+        clogViewer("falling back to H.264: \(reason)")
+        Self.h264Macs.insert(macKey)
+        teardownSocket()
+        lastError = "Switching to H.264…"
+        status = .connecting
+        openSocket()
+    }
+
+    /// Called by the display layer (any thread) for every sample it was given that
+    /// did not find the layer failed. The first one after HELLO_ACK is "video shown".
+    func noteFrameDisplayed() {
+        shownLock.lock()
+        let first = !frameShown
+        frameShown = true
+        shownLock.unlock()
+        if first { DispatchQueue.main.async { [weak self] in self?.streamIsShowing() } }
+    }
+
+    /// Called by the display layer (any thread) each time it found itself FAILED.
+    func noteDecodeFailure() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.decodeFailures = self.decodeFailures.filter { now - $0 <= Self.decodeFailureWindow } + [now]
+            if self.decodeFailures.count >= Self.decodeFailureLimit {
+                self.fallBackToH264("the decoder failed \(Self.decodeFailureLimit) times within \(Int(Self.decodeFailureWindow)) s")
+            }
+        }
+    }
+
+    /// Main thread: video is on screen. The next drop starts a new run.
+    private func streamIsShowing() {
+        guard current != nil else { return }
+        videoWatchdog?.cancel()
+        videoWatchdog = nil
+        reconnectAttempt = 0
+        firstFailureAt = nil
+    }
+
+    /// Main thread, on HELLO_ACK: give the host a few seconds to get a picture to the screen.
+    private func armVideoWatchdog() {
+        videoWatchdog?.cancel()
+        guard helloAskedHEVC else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.fallBackToH264("no video within \(Int(Self.noVideoTimeout)) s of HELLO_ACK")
+        }
+        videoWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.noVideoTimeout, execute: item)
+    }
+
+    // MARK: Giving up and recovering
+
+    /// "Try Again": a fresh run through the whole dial plan.
+    func tryAgain() {
+        guard let host = connectHost else { return }
+        connect(host: host)
+    }
+
+    private func giveUp() {
+        let name = pickedHostId.flatMap { KnownHostsStore.shared.hosts.host(id: $0)?.name }
+        let who = (name?.isEmpty == false ? name : nil) ?? pickedURL ?? connectHost ?? "the Mac"
+        let text = "Couldn't reach \(who) for 2 minutes." + (lastError.map { " \($0)" } ?? "")
+        clogViewer("giving up after \(reconnectAttempt) attempts: \(text)")
+        wantConnection = false // no timer fires from here on
+        gaveUp = true
+        lastError = text
+        status = .failed(text)
+    }
+
+    /// Main thread: one more attempt after giving up, when the network or the app's
+    /// state changed. The count is kept, so a failure gives up again at once.
+    private func retryAfterGiveUp() {
+        guard gaveUp, connectHost != nil else { return }
+        clogViewer("retrying once after giving up (network or app state changed)")
+        gaveUp = false
+        wantConnection = true
+        dialIndex = 0
+        heldAlarm = nil
+        flowCarry = FlowCarry()
+        lastError = nil
+        authState = nil
+        openSocket()
+    }
+
+    private func startRecoveryWatch() {
+        if pathMonitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                let satisfied = path.status == .satisfied
+                let interface = ([.wifi, .cellular, .wiredEthernet, .loopback, .other] as [NWInterface.InterfaceType]).first { path.usesInterfaceType($0) }
+                DispatchQueue.main.async { self?.pathChanged(satisfied: satisfied, interface: interface) }
+            }
+            monitor.start(queue: DispatchQueue(label: "clamshell.viewer.path"))
+            pathMonitor = monitor
+        }
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.retryAfterGiveUp()
+            }
+        }
+    }
+
+    private func stopRecoveryWatch() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathSatisfied = nil
+        lastPathInterface = nil
+        if let o = foregroundObserver { NotificationCenter.default.removeObserver(o) }
+        foregroundObserver = nil
+    }
+
+    private func pathChanged(satisfied: Bool, interface: NWInterface.InterfaceType?) {
+        let cameBack = lastPathSatisfied == false && satisfied
+        let moved = satisfied && lastPathInterface != nil && interface != lastPathInterface
+        lastPathSatisfied = satisfied
+        if satisfied { lastPathInterface = interface }
+        if cameBack || moved { retryAfterGiveUp() }
     }
 
     /// Drop detected: retry with capped exponential backoff unless the user
@@ -652,8 +820,15 @@ final class StreamClient: ObservableObject {
         guard wantConnection else { return }
         teardownSocket()
         reconnectAttempt += 1
+        let now = Date()
+        if reconnectAttempt == 1 { firstFailureAt = now }
+        if let first = firstFailureAt, reconnectAttempt >= Self.giveUpMinAttempts,
+           now.timeIntervalSince(first) >= Self.giveUpAfter {
+            giveUp()
+            return
+        }
         let delay = min(pow(2.0, Double(reconnectAttempt - 1)), 10) // 1,2,4,8,10,10…
-        clogViewer("reconnect attempt \(reconnectAttempt) in \(Int(delay))s (retries forever until user disconnects)")
+        clogViewer("reconnect attempt \(reconnectAttempt) in \(Int(delay))s (gives up after 2 minutes and \(Self.giveUpMinAttempts) attempts)")
         DispatchQueue.main.async { self.status = .connecting }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.wantConnection else { return }
@@ -730,6 +905,7 @@ final class StreamClient: ObservableObject {
                 self.codecName = codecName
                 self.lastError = nil // streaming actually started — clear any stale reason
                 self.status = .streaming("\(codecName) \(width)x\(height)")
+                if self.current != nil { self.armVideoWatchdog() }
                 self.helloAcknowledged()
             }
         case .streamStatus:
@@ -745,14 +921,23 @@ final class StreamClient: ObservableObject {
         case .videoState:
             guard let state = payload.first else { return }
             clogViewer("VIDEO_STATE: \(state == 0 ? "running" : state == 1 ? "host is rebuilding its encoder" : "host gave up rebuilding its encoder")")
-            DispatchQueue.main.async { self.videoState = state }
+            DispatchQueue.main.async {
+                self.videoState = state
+                if state == 2 { self.fallBackToH264("the host gave up rebuilding its encoder") }
+            }
         case .cursorPos:
             guard payload.count >= 8 else { return }
             let p = CGPoint(x: Double(payload.beFloat32(at: 0)), y: Double(payload.beFloat32(at: 4)))
             DispatchQueue.main.async { self.cursorPos = p }
         case .videoFrame:
             guard let sample = assembler?.assemble(payload: payload) else { return }
-            onSampleBuffer?(sample)
+            if let show = onSampleBuffer {
+                show(sample)
+            } else {
+                // No screen to show it on (iPhone control surface without an
+                // external monitor): a frame arriving is the stream working.
+                noteFrameDisplayed()
+            }
         case .audioFrame:
             if playsAudio { audio?.play(aac: payload) }
         case .clipboard:

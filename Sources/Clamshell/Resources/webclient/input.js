@@ -48,6 +48,14 @@ export function reconnectDelay(attempt) {
   return Math.min(2 ** Math.max(0, attempt - 1), 10);
 }
 
+// Stop retrying once failures have lasted GIVE_UP_MS since the first one of the run AND at
+// least GIVE_UP_ATTEMPTS attempts have failed. Mirrors StreamClient.swift.
+export const GIVE_UP_MS = 120000;
+export const GIVE_UP_ATTEMPTS = 6;
+export function shouldGiveUp(attempts, firstFailureAt, now) {
+  return attempts >= GIVE_UP_ATTEMPTS && now - firstFailureAt >= GIVE_UP_MS;
+}
+
 // Decide what to do with an incoming video frame.
 //  'decode'  — hand it to the decoder
 //  'skip'    — drop it (waiting for a keyframe)
