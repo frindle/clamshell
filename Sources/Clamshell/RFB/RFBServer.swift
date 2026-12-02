@@ -23,6 +23,11 @@ final class RFBServer {
         /// Most clients one address may have mid-handshake at once, so one
         /// peer can neither fill every slot nor try many passwords in parallel.
         var perPeerPending = 3
+        /// Most clients mid-handshake in all, so a few addresses together cannot
+        /// fill every slot and shut out the owner. Fewer than `maxClients`.
+        var maxPending = 4
+        /// Most clients (logged in or not) one address may have at once.
+        var perPeerClients = 4
     }
 
     static let offReason = "Remote access is turned off on this Mac."
@@ -39,6 +44,9 @@ final class RFBServer {
     /// Told when a client is let in (true) and when it leaves (false).
     var sessionObserver: ((AnyObject, Bool) -> Void)?
     var log: (String) -> Void = { clog($0) }
+    /// Called when the Screen Sharing switch flips, before `enabled` is asked
+    /// again, so a cache behind `enabled` can be dropped.
+    var onSwitchChange: () -> Void = {}
 
     private let lock = NSLock()
     private var listenFD: Int32 = -1
@@ -98,7 +106,9 @@ final class RFBServer {
 
         switchObserver = NotificationCenter.default.addObserver(
             forName: RemoteAccessSwitch.didChange, object: nil, queue: nil) { [weak self] _ in
-            guard let self, !self.enabled() else { return }
+            guard let self else { return }
+            self.onSwitchChange()
+            guard !self.enabled() else { return }
             self.log("RFB: the Screen Sharing switch is off; dropping open sessions")
             self.dropAll()
         }
@@ -159,6 +169,12 @@ final class RFBServer {
                 lock.lock(); let over = stopped || listenFD != fd; lock.unlock()
                 if over { return }
                 if errno == EINTR || errno == ECONNABORTED { continue }
+                // Out of descriptors or memory is a passing condition: back off
+                // and keep accepting rather than ending the listener for good.
+                if errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM {
+                    Thread.sleep(forTimeInterval: 0.2)
+                    continue
+                }
                 return
             }
             var yes: Int32 = 1
@@ -169,7 +185,10 @@ final class RFBServer {
             let session = RFBSession(server: self, fd: c, peer: Self.peerName(c))
             lock.lock()
             let full = sessions.count + pending.count >= options.maxClients
+                || pending.count >= options.maxPending
                 || pending.values.filter({ $0.peer == session.peer }).count >= options.perPeerPending
+                || (sessions.values.filter({ $0.peer == session.peer }).count
+                    + pending.values.filter({ $0.peer == session.peer }).count) >= options.perPeerClients
             if !full { pending[ObjectIdentifier(session)] = session }
             lock.unlock()
             if full { close(c); continue }
@@ -352,7 +371,6 @@ final class RFBSession {
         }
         // The switch could have been turned off while the client typed.
         guard server.enabled() else { failure(RFBServer.offReason); return }
-        server.limiter.recordSuccess(peer: peer)
         guard write(RFBWire.u32(0)), read(1) != nil else { return }   // result, then ClientInit
 
         guard server.source.acquireFrames() else {

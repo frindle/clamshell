@@ -150,12 +150,14 @@ final class RFBRuntime {
     func start() {
         guard server == nil else { return }
         let capture = self.capture
+        let cache = RemoteAccessCache()
         let s = RFBServer(
             options: .init(port: UInt16(RedirectPolicy.backendPort)),
             authenticator: OpenDirectoryAuthenticator(),
             source: capture,
             makeInput: { InjectorInputSink(displayID: capture.displayID) },
-            enabled: { RemoteAccessSwitch.isEnabled() })
+            enabled: { cache.isEnabled() })
+        s.onSwitchChange = { cache.invalidate() }
         server = s
         s.startWhenPossible()
     }

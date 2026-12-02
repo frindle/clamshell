@@ -195,7 +195,7 @@ final class RFBServerTests: XCTestCase {
         XCTAssertFalse(OpenDirectoryAuthenticator.serviceAllows(user: "clamshell-nobody-\(UUID().uuidString)", service: "screensharing"))
     }
 
-    func testRateLimiterWindowAndSuccessReset() {
+    func testRateLimiterWindowAndNoResetOnSuccess() {
         var now: TimeInterval = 100
         let l = RFBRateLimiter(perPeerLimit: 2, globalLimit: 3, window: 60, now: { now })
         XCTAssertTrue(l.allowed(peer: "a"))
@@ -207,8 +207,39 @@ final class RFBServerTests: XCTestCase {
         now += 61
         XCTAssertTrue(l.allowed(peer: "a"))
         l.recordFailure(peer: "a")
-        l.recordSuccess(peer: "a")
-        XCTAssertTrue(l.allowed(peer: "a"))
+        l.recordFailure(peer: "a")
+        XCTAssertFalse(l.allowed(peer: "a"), "a success elsewhere must not clear a peer's failures")
+    }
+
+    func testOnlyTheConsoleUserOrAnAdminMayControlTheSession() {
+        XCTAssertTrue(OpenDirectoryAuthenticator.mayControl(user: "owner", consoleUser: "owner", isAdmin: false))
+        XCTAssertTrue(OpenDirectoryAuthenticator.mayControl(user: "other", consoleUser: "owner", isAdmin: true))
+        XCTAssertFalse(OpenDirectoryAuthenticator.mayControl(user: "other", consoleUser: "owner", isAdmin: false))
+        XCTAssertFalse(OpenDirectoryAuthenticator.mayControl(user: "other", consoleUser: nil, isAdmin: false))
+        XCTAssertFalse(OpenDirectoryAuthenticator.mayControl(user: "other", consoleUser: "", isAdmin: false))
+    }
+
+    func testSwitchCacheSpawnsOncePerWindowAndFailsClosed() {
+        var now: TimeInterval = 0
+        var reads = 0
+        var answer = true
+        let c = RemoteAccessCache(ttl: 5, now: { now }, read: { reads += 1; return answer })
+        XCTAssertTrue(c.isEnabled()); XCTAssertTrue(c.isEnabled()); XCTAssertTrue(c.isEnabled())
+        XCTAssertEqual(reads, 1)
+        answer = false
+        XCTAssertTrue(c.isEnabled(), "still cached")
+        now += 6
+        XCTAssertFalse(c.isEnabled())
+        XCTAssertEqual(reads, 2)
+        answer = true
+        c.invalidate()
+        XCTAssertTrue(c.isEnabled())
+    }
+
+    func testPendingSlotsAreCappedInAllNotJustPerAddress() {
+        let o = RFBServer.Options(port: 0)
+        XCTAssertLessThan(o.maxPending, o.maxClients)
+        XCTAssertLessThanOrEqual(o.perPeerPending, o.maxPending)
     }
 
     // MARK: the Screen Sharing switch

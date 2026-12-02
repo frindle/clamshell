@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import CommonCrypto
 import OpenDirectory
+import SystemConfiguration
 
 // membership.h is not part of the Swift Darwin module. Look the two libSystem
 // functions up at run time and call them through C-convention pointers, so the
@@ -246,10 +247,39 @@ struct OpenDirectoryAuthenticator: RFBAuthenticator {
             let node = try ODNode(session: ODSession.default(), type: ODNodeType(kODNodeTypeAuthentication))
             let record = try node.record(withRecordType: kODRecordTypeUsers, name: user, attributes: nil)
             try record.verifyPassword(password)
-            return Self.serviceAllows(user: record.recordName, service: service)
+            let name = record.recordName
+            guard Self.serviceAllows(user: name, service: service) else { return false }
+            return Self.mayControl(user: name, consoleUser: Self.consoleUserName(), isAdmin: Self.isAdmin(name))
         } catch {
             return false
         }
+    }
+
+    /// Whoever passes the password check drives the console session, so only the
+    /// person at the console or an administrator may: a standard account's
+    /// password must not move an admin's unlocked desktop.
+    static func mayControl(user: String, consoleUser: String?, isAdmin: Bool) -> Bool {
+        if isAdmin { return true }
+        guard let consoleUser, !consoleUser.isEmpty else { return false }
+        return user == consoleUser
+    }
+
+    static func consoleUserName() -> String? {
+        var uid: uid_t = 0
+        return SCDynamicStoreCopyConsoleUser(nil, &uid, nil) as String?
+    }
+
+    /// Membership of the local "admin" group, resolved through the system so
+    /// directory accounts count too.
+    static func isAdmin(_ user: String) -> Bool {
+        guard let group = getgrnam("admin") else { return false }
+        let adminGID = Int32(bitPattern: group.pointee.gr_gid)
+        guard let pw = getpwnam(user) else { return false }
+        var groups = [Int32](repeating: 0, count: 64)
+        var count = Int32(groups.count)
+        let base = Int32(bitPattern: pw.pointee.pw_gid)
+        if getgrouplist(user, base, &groups, &count) < 0 { return false }
+        return groups.prefix(Int(count)).contains(adminGID)
     }
 
     /// Whether the service access list lets this account in, checked the way
@@ -310,8 +340,6 @@ final class RFBRateLimiter {
         all.append(t)
     }
 
-    func recordSuccess(peer: String) {
-        lock.lock(); defer { lock.unlock() }
-        failures[peer] = nil
-    }
+    // No reset on success: one valid account must not buy a peer a fresh set of
+    // guesses at the others. Failures simply age out of the window.
 }
