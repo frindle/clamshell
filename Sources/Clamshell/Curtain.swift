@@ -29,6 +29,30 @@ final class CurtainShared {
     }
 }
 
+/// The pure decisions of the curtain, apart from AppKit, so they can be tested.
+enum CurtainPolicy {
+    /// Screens to cover. Normally the physical ones. With the virtual display
+    /// collapsed into the physical screens (mirroring), the virtual screen is
+    /// the only one AppKit lists and is what the physical panels show, so it is
+    /// the one to cover.
+    static func coveredScreens<S>(_ all: [S], isVirtual: (S) -> Bool) -> [S] {
+        let physical = all.filter { !isVirtual($0) }
+        return physical.isEmpty ? all : physical
+    }
+
+    /// Whether an input event counts as the local user asking for the curtain
+    /// to come down: anything the remote injector posted does not.
+    static func isLocalInput(userData: Int64) -> Bool {
+        userData != InputInjector.injectedTag
+    }
+
+    /// Whether the curtain should be up. Once lowered locally it stays down
+    /// until the session ends or the setting is switched.
+    static func shouldBeUp(enabled: Bool, sessions: Int, loweredLocally: Bool) -> Bool {
+        enabled && sessions > 0 && !loweredLocally
+    }
+}
+
 /// Curtain mode: while at least one remote session is streaming and the
 /// setting is on, every physical screen shows black with a short notice. A
 /// privacy screen, not a lock: the windows ignore the mouse and the local
@@ -44,6 +68,9 @@ final class Curtain {
 
     private var windows: [NSWindow] = []
     private var screenObserver: NSObjectProtocol?
+    private var inputMonitor: Any?
+    /// The local user lowered the curtain; stays down for this session.
+    private var loweredLocally = false
 
     var isUp: Bool { !windows.isEmpty }
 
@@ -72,7 +99,10 @@ final class Curtain {
     }
 
     func apply() {
-        if HostDeviceSettings.curtainEnabled && CurtainShared.shared.sessions > 0 {
+        let enabled = HostDeviceSettings.curtainEnabled
+        let sessions = CurtainShared.shared.sessions
+        if !enabled || sessions == 0 { loweredLocally = false }
+        if CurtainPolicy.shouldBeUp(enabled: enabled, sessions: sessions, loweredLocally: loweredLocally) {
             raise()
         } else {
             lower()
@@ -83,6 +113,17 @@ final class Curtain {
     /// changes, so running captures keep the window list they filter on.
     func raise() {
         if windows.isEmpty { rebuildWindows() }
+        if inputMonitor == nil {
+            // The windows ignore the mouse so remote clicks reach the desktop
+            // below, so a global monitor watches for the local user instead.
+            inputMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+            ) { event in
+                let tag = event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0
+                guard CurtainPolicy.isLocalInput(userData: tag) else { return }
+                Task { @MainActor in Curtain.shared.lowerLocally() }
+            }
+        }
         if screenObserver == nil {
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification,
@@ -93,8 +134,21 @@ final class Curtain {
         }
     }
 
+    /// The local user clicked or pressed a key: take the curtain down for the
+    /// rest of this session so they can reach the menu bar and the toggle.
+    private func lowerLocally() {
+        guard isUp else { return }
+        loweredLocally = true
+        clog("curtain: lowered locally (local click or keypress)")
+        lower()
+    }
+
     /// Closes every curtain window. Safe to repeat.
     func lower() {
+        if let monitor = inputMonitor {
+            NSEvent.removeMonitor(monitor)
+            inputMonitor = nil
+        }
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
@@ -111,7 +165,7 @@ final class Curtain {
     /// remote user never sees a curtain flash. Otherwise build them again.
     private func screensChanged() {
         guard screenObserver != nil else { return }
-        let screens = NSScreen.screens.filter { !Self.isClamshellVirtual($0) }
+        let screens = CurtainPolicy.coveredScreens(NSScreen.screens, isVirtual: Self.isClamshellVirtual)
         guard screens.count == windows.count else { rebuildWindows(); return }
         for (window, screen) in zip(windows, screens) {
             window.setFrame(screen.frame, display: true)
@@ -125,7 +179,7 @@ final class Curtain {
 
     private func rebuildWindows() {
         for w in windows { w.orderOut(nil); w.close() }
-        windows = NSScreen.screens.filter { !Self.isClamshellVirtual($0) }.map { makeWindow(for: $0) }
+        windows = CurtainPolicy.coveredScreens(NSScreen.screens, isVirtual: Self.isClamshellVirtual).map { makeWindow(for: $0) }
         for w in windows { w.orderFrontRegardless() }
         publish()
         clog("curtain: raised over \(windows.count) screen(s)")

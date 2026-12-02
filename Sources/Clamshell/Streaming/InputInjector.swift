@@ -148,6 +148,15 @@ final class InputInjector {
 
     // MARK: - CGEvent layer
 
+    /// Value in `eventSourceUserData` on every event this injector posts, so the
+    /// curtain can tell remote input from the local user's hands.
+    static let injectedTag: Int64 = 0x434C_4D53
+
+    private static func tagAndPost(_ ev: CGEvent) {
+        ev.setIntegerValueField(.eventSourceUserData, value: injectedTag)
+        ev.post(tap: .cghidEventTap)
+    }
+
     private static func post(_ event: InputEvent) {
         switch event {
         case let .mouse(action, button, point, clickCount, delta):
@@ -173,15 +182,15 @@ final class InputInjector {
                 ev.setIntegerValueField(.mouseEventDeltaX, value: Int64(d.dx.rounded()))
                 ev.setIntegerValueField(.mouseEventDeltaY, value: Int64(d.dy.rounded()))
             }
-            ev.post(tap: .cghidEventTap)
+            InputInjector.tagAndPost(ev)
         case let .scroll(dx, dy):
             // Pixel-unit wheel: wheel1 is vertical, wheel2 horizontal.
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                    wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
+            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: dy, wheel2: dx, wheel3: 0) { InputInjector.tagAndPost(ev) }
         case let .key(code, down, flags):
             guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down) else { return }
             ev.flags = CGEventFlags(rawValue: flags)
-            ev.post(tap: .cghidEventTap)
+            InputInjector.tagAndPost(ev)
         case let .text(chunk):
             let units = Array(chunk.utf16)
             for down in [true, false] {
@@ -190,7 +199,7 @@ final class InputInjector {
                 // text into shortcuts.
                 ev.flags = []
                 ev.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                ev.post(tap: .cghidEventTap)
+                InputInjector.tagAndPost(ev)
             }
         }
     }
