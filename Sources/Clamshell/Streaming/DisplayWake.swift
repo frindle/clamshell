@@ -47,6 +47,10 @@ final class DisplayWake {
         self.power = power
     }
 
+    /// Told the number of connected devices after every change, in order (it
+    /// is called with the lock held, so it must only hand the number off).
+    var onHolderCountChange: ((Int) -> Void)?
+
     var isHolding: Bool { lock.lock(); defer { lock.unlock() }; return assertion != nil }
     var holderCount: Int { lock.lock(); defer { lock.unlock() }; return holders.count }
 
@@ -56,6 +60,7 @@ final class DisplayWake {
         lock.lock()
         defer { lock.unlock() }
         guard holders.insert(ObjectIdentifier(who)).inserted else { return }
+        onHolderCountChange?(holders.count)
         if assertion == nil {
             assertion = power.holdDisplayAwake("Clamshell remote session connected")
             clog("display-wake: holding the display awake for the connected device")
@@ -67,6 +72,7 @@ final class DisplayWake {
         lock.lock()
         defer { lock.unlock() }
         guard holders.remove(ObjectIdentifier(who)) != nil else { return }
+        onHolderCountChange?(holders.count)
         if holders.isEmpty, let id = assertion {
             power.release(id)
             assertion = nil
