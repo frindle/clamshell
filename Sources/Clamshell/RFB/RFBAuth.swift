@@ -3,12 +3,15 @@ import CryptoKit
 import CommonCrypto
 import OpenDirectory
 
-// membership.h is not part of the Swift Darwin module, so bind the two libSystem
-// symbols directly. ID_TYPE_USERNAME is 4 in <membership.h>.
-@_silgen_name("mbr_identifier_to_uuid")
-private func mbr_identifier_to_uuid(_ idType: Int32, _ identifier: UnsafeRawPointer, _ size: Int, _ uu: UnsafeMutablePointer<UInt8>) -> Int32
-@_silgen_name("mbr_check_service_membership")
-private func mbr_check_service_membership(_ uu: UnsafePointer<UInt8>, _ service: UnsafePointer<CChar>, _ isMember: UnsafeMutablePointer<Int32>) -> Int32
+// membership.h is not part of the Swift Darwin module. Look the two libSystem
+// functions up at run time and call them through C-convention pointers, so the
+// access check never depends on Swift's own calling convention. A missing
+// symbol refuses access. ID_TYPE_USERNAME is 4 in <membership.h>.
+private typealias MbrIdentifierToUUID = @convention(c) (Int32, UnsafeRawPointer, Int, UnsafeMutablePointer<UInt8>) -> Int32
+private typealias MbrCheckServiceMembership = @convention(c) (UnsafePointer<UInt8>, UnsafePointer<CChar>, UnsafeMutablePointer<Int32>) -> Int32
+private let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT on Darwin
+private let mbrIdentifierToUUID: MbrIdentifierToUUID? = dlsym(rtldDefault, "mbr_identifier_to_uuid").map { unsafeBitCast($0, to: MbrIdentifierToUUID.self) }
+private let mbrCheckServiceMembership: MbrCheckServiceMembership? = dlsym(rtldDefault, "mbr_check_service_membership").map { unsafeBitCast($0, to: MbrCheckServiceMembership.self) }
 private let ID_TYPE_USERNAME: Int32 = 4
 
 /// Modular exponentiation for the Diffie-Hellman step of Apple Remote Desktop
@@ -253,11 +256,12 @@ struct OpenDirectoryAuthenticator: RFBAuthenticator {
     /// macOS's own services check theirs. No list (the group does not exist,
     /// "All users") lets everyone in; any other failure refuses.
     static func serviceAllows(user: String, service: String) -> Bool {
+        guard let toUUID = mbrIdentifierToUUID, let checkMembership = mbrCheckServiceMembership else { return false }
         var uuid = [UInt8](repeating: 0, count: 16)
-        let found = user.withCString { mbr_identifier_to_uuid(ID_TYPE_USERNAME, $0, Int(strlen($0)), &uuid) }
+        let found = user.withCString { toUUID(ID_TYPE_USERNAME, $0, Int(strlen($0)), &uuid) }
         guard found == 0 else { return false }
         var member: Int32 = 0
-        let result = mbr_check_service_membership(uuid, service, &member)
+        let result = service.withCString { checkMembership(uuid, $0, &member) }
         if result == ENOENT { return true }
         return result == 0 && member != 0
     }
