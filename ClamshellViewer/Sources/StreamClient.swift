@@ -736,6 +736,10 @@ final class StreamClient: ObservableObject {
     /// Main thread, on HELLO_ACK: give the host a few seconds to get a picture to the screen.
     private func armVideoWatchdog() {
         videoWatchdog?.cancel()
+        // A HELLO_ACK also arrives after an in-place resize (rotation) on a stream
+        // that is already showing video. Forget the earlier frame, or the next one
+        // would not count as "shown" and the watchdog would drop a healthy stream.
+        shownLock.lock(); frameShown = false; shownLock.unlock()
         guard helloAskedHEVC else { return }
         let item = DispatchWorkItem { [weak self] in
             self?.fallBackToH264("no video within \(Int(Self.noVideoTimeout)) s of HELLO_ACK")
