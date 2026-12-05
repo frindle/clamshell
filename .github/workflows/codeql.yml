@@ -1,0 +1,61 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner == 'macos' && 'macos-15' || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest') }}
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+            runner: self
+          - language: csharp
+            build-mode: none
+            runner: self
+          - language: javascript-typescript
+            build-mode: none
+            runner: self
+          - language: python
+            build-mode: none
+            runner: self
+          - language: swift
+            build-mode: manual
+            runner: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      # Same builds the repo's macOS CI runs: the root package (which pulls in
+      # DeskHost) plus the other standalone Desk packages.
+      - name: Build Swift
+        if: matrix.language == 'swift'
+        shell: bash
+        run: |
+          swift build
+          for pkg in DeskCLI DeskClient DeskNotify DeskPlacer DeskProtocol DeskStubs; do
+            swift build --package-path "$pkg"
+          done
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:${{ matrix.language }}"
