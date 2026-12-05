@@ -14,7 +14,8 @@ jobs:
   # The logic and the file writer need no Apple frameworks.
   linux:
     name: DeskStubs (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.CI_HOSTED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
     container: swift:6.0
     steps:
       - uses: actions/checkout@v4
