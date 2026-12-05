@@ -14,12 +14,17 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os != 'ubuntu-latest' && matrix.os || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.os != 'ubuntu-latest' && matrix.os || (vars.CI_HOSTED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck (Linux)
         if: runner.os == 'Linux'
-        run: shellcheck desk/arrival/scripts/*.sh desk/arrival/tests/run.sh
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            SUDO=$(command -v sudo || true)
+            $SUDO apt-get update && $SUDO apt-get install -y shellcheck
+          fi
+          shellcheck desk/arrival/scripts/*.sh desk/arrival/tests/run.sh
       - name: shellcheck (macOS)
         if: runner.os == 'macOS'
         run: brew install shellcheck && shellcheck desk/arrival/scripts/*.sh desk/arrival/tests/run.sh
