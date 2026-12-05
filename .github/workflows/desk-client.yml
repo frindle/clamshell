@@ -14,7 +14,7 @@ jobs:
   # The core has no Apple frameworks: it builds and tests on Linux.
   linux:
     name: DeskClient (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     container: swift:6.0
     steps:
       - uses: actions/checkout@v4
