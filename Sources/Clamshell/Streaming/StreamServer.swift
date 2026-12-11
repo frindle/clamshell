@@ -328,6 +328,8 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     var portNumber: UInt16 { port }
     var primary: Bool { isPrimary }
     var isClientConnected: Bool { queue.sync { connection != nil } }
+    /// The display the connected client is watching, nil with no session.
+    var watchedDisplayID: CGDirectDisplayID? { queue.sync { connection != nil ? captureDisplayID : nil } }
     /// How many HELLOs have started a capture session on this server. Always 0
     /// when `startsMedia` is false.
     var mediaStartCount: Int { queue.sync { mediaStarts } }
@@ -1230,16 +1232,33 @@ final class StreamFleet {
             return
         }
         
+        // A connected client keeps its server when the display it watches is
+        // still active. While collapsing, the physical display wakes and is
+        // then mirrored away: two topology changes that each dropped it.
+        var watching: [Int: CGDirectDisplayID] = [:]
+        for s in servers {
+            if let d = s.watchedDisplayID { watching[Int(s.portNumber) - Int(basePort)] = d }
+        }
+        let plan = Self.portPlan(ids: ids, watching: watching)
+        let kept = servers.filter { plan.kept.contains(Int($0.portNumber) - Int(basePort)) }
         let group = DispatchGroup()
-        for s in servers { group.enter(); s.stop { group.leave() } }
+        for s in servers where !kept.contains(where: { $0 === s }) { group.enter(); s.stop { group.leave() } }
         servers = []
         currentIDs = ids
         // Wait for every old listener's port to actually release before
         // binding new ones on the same ports — see stop()'s doc comment.
         group.notify(queue: .main) { [self] in
             var served: [HostDirectory.Display] = []
-            for (i, id) in ids.enumerated() {
+            for (i, id) in plan.order.enumerated() {
                 let port = basePort + UInt16(i)
+                // shortcut: a kept server still names its first display for the next HELLO (it falls back to our virtual display when that one is gone); retarget it if a reconnect ever lands on the wrong display.
+                if let s = kept.first(where: { $0.portNumber == port }) {
+                    clog("STREAM: port \(port) keeps its client on display \(id)")
+                    servers.append(s)
+                    served.append(HostDirectory.Display(index: i, name: Self.displayName(i),
+                                                        primary: i == 0, port: port))
+                    continue
+                }
                 let server = StreamServer(displayID: id, port: port, isPrimary: i == 0,
                                           auth: auth, displayIndex: i)
                 server.acceptsLoginCredentials = acceptsLoginCredentials
@@ -1281,6 +1300,22 @@ final class StreamFleet {
             advertiser = BonjourAdvertiser(hostId: auth.identity.id, name: auth.hostName)
         }
         advertiser?.start(port: primary.portNumber)
+    }
+
+    /// Which display each port serves after a topology change: `ids` in
+    /// order, except that a port whose client watches a display that is still
+    /// active keeps it (swapped into its place) and keeps its server.
+    /// `watching` is port index -> watched display.
+    static func portPlan(ids: [CGDirectDisplayID],
+                         watching: [Int: CGDirectDisplayID]) -> (order: [CGDirectDisplayID], kept: Set<Int>) {
+        var order = ids
+        var kept = Set<Int>()
+        for (i, d) in watching.sorted(by: { $0.key < $1.key }) where i >= 0 && i < order.count {
+            guard let j = order.firstIndex(of: d), !kept.contains(j) else { continue }
+            order.swapAt(i, j)
+            kept.insert(i)
+        }
+        return (order, kept)
     }
 
     /// "Display A", "Display B", …: the names the clients already use.
