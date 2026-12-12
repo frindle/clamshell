@@ -113,9 +113,31 @@ enum SafeUpdateOps {
     /// kickstart (the old process is replaced, KeepAlive keeps it up).
     /// Otherwise: end the other instances if asked, then `open -n`.
     static func restart(appPath: String, killOthers: Bool) {
-        if agentLoaded {
+        let loaded = agentLoaded
+        if loaded {
+            // The agent is pinned to the old build's cdhash; re-register it
+            // from the new bundle first or launchd refuses to spawn it (#95).
+            let before = pids(ofApp: appPath)
+            let rereg = Process()
+            rereg.executableURL = URL(fileURLWithPath: appPath + "/Contents/MacOS/Clamshell")
+            rereg.arguments = ["reregister-agent"]
+            rereg.standardOutput = FileHandle.nullDevice
+            rereg.standardError = FileHandle.nullDevice
+            do {
+                try rereg.run()
+                let end = Date().addingTimeInterval(10)
+                while rereg.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.2) }
+                if rereg.isRunning { rereg.terminate(); clog("update: reregister-agent timed out") }
+            } catch { clog("update: could not run reregister-agent: \(error)") }
             _ = capture("/bin/launchctl", ["kickstart", "-k", "\(guiDomain)/\(SafeUpdate.agentLabel)"])
-            return
+            let deadline = Date().addingTimeInterval(15)
+            var up = false
+            while !up, Date() < deadline {
+                up = RollbackRestart.relaunched(before: before, now: pids(ofApp: appPath))
+                if !up { Thread.sleep(forTimeInterval: 0.5) }
+            }
+            if AgentRestart.afterKickstart(agentLoaded: true, relaunched: up) == .done { return }
+            clog("update: the launch agent did not start the app; falling back to open")
         }
         if killOthers {
             let old = pids(ofApp: appPath)
@@ -217,6 +239,9 @@ enum SafeUpdateOps {
             return rollback(out: out)
         case .healthWatch(let app, let timeout):
             return healthWatch(app: app, timeout: timeout)
+        case .reregisterAgent:
+            LaunchAgentSetup.reregister()
+            return 0
         }
     }
 
@@ -333,6 +358,13 @@ enum SafeUpdateOps {
 /// `~/Library/LaunchAgents` and loads it with launchctl.
 enum LaunchAgentSetup {
     enum Method: Equatable { case serviceManagement, fallbackPlist }
+
+    /// Registers the agent again from this (new) bundle so launchd's pinned
+    /// code requirement matches this build. Covers the fallback plist too.
+    static func reregister() {
+        disable()
+        enable()
+    }
 
     private static var service: SMAppService { SMAppService.agent(plistName: SafeUpdate.agentPlistName) }
 

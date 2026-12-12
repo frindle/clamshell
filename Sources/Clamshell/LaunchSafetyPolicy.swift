@@ -93,3 +93,14 @@ enum RollbackRestart {
         !now.isEmpty && Set(now).isDisjoint(with: before)
     }
 }
+
+/// What to do after a kickstart of the launch agent during a restart.
+enum AgentRestart {
+    enum Next: Equatable { case done, open }
+
+    /// With the agent loaded, a new process means launchd started the app;
+    /// otherwise (spawn failed) or with no agent, start it with `open -n`.
+    static func afterKickstart(agentLoaded: Bool, relaunched: Bool) -> Next {
+        agentLoaded && relaunched ? .done : .open
+    }
+}
