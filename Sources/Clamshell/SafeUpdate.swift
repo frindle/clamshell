@@ -136,10 +136,11 @@ enum SafeUpdate {
         case update(version: String?)
         case rollback
         case healthWatch(app: String, timeout: TimeInterval)
+        case reregisterAgent
         case usage(String)
     }
 
-    static let commandNames: Set<String> = ["status", "update", "rollback", "health-watch"]
+    static let commandNames: Set<String> = ["status", "update", "rollback", "health-watch", "reregister-agent"]
 
     static let usage = """
         Usage: clamshell status
@@ -170,6 +171,9 @@ enum SafeUpdate {
                 timeout = s
             }
             return .healthWatch(app: rest[i + 1], timeout: timeout)
+        case "reregister-agent":
+            // Internal: run from the new bundle before the agent is kickstarted.
+            return rest.isEmpty ? .reregisterAgent : .usage(usage)
         default:
             return .usage(usage)
         }

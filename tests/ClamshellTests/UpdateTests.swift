@@ -85,8 +85,20 @@ final class SafeUpdateTests: XCTestCase {
         XCTAssertEqual(SafeUpdate.parse(["health-watch"]), .usage(SafeUpdate.usage))
     }
 
+    func testParseReregisterAgentIsInternal() {
+        XCTAssertEqual(SafeUpdate.parse(["reregister-agent"]), .reregisterAgent)
+        XCTAssertEqual(SafeUpdate.parse(["reregister-agent", "x"]), .usage(SafeUpdate.usage))
+        XCTAssertFalse(SafeUpdate.usage.contains("reregister-agent"))
+    }
+
+    func testAgentRestartDecision() {
+        XCTAssertEqual(AgentRestart.afterKickstart(agentLoaded: true, relaunched: true), .done)
+        XCTAssertEqual(AgentRestart.afterKickstart(agentLoaded: true, relaunched: false), .open)
+        XCTAssertEqual(AgentRestart.afterKickstart(agentLoaded: false, relaunched: false), .open)
+    }
+
     func testCommandNamesCoverEveryParsedCommand() {
-        XCTAssertEqual(SafeUpdate.commandNames, ["status", "update", "rollback", "health-watch"])
+        XCTAssertEqual(SafeUpdate.commandNames, ["status", "update", "rollback", "health-watch", "reregister-agent"])
         XCTAssertTrue(SafeUpdate.commandNames.isDisjoint(with: DeviceCommands.names))
     }
 
