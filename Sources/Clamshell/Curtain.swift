@@ -51,6 +51,13 @@ enum CurtainPolicy {
     static func shouldBeUp(enabled: Bool, sessions: Int, loweredLocally: Bool) -> Bool {
         enabled && sessions > 0 && !loweredLocally
     }
+
+    /// Windows at the curtain's level that are not the current curtain: left
+    /// over from a lowering that raced a display reconfiguration (#97).
+    static func strays<W>(_ all: [W], level: (W) -> Int, number: (W) -> Int,
+                          curtainLevel: Int, current: Set<Int>) -> [W] {
+        all.filter { level($0) == curtainLevel && !current.contains(number($0)) }
+    }
 }
 
 /// Curtain mode: while at least one remote session is streaming and the
@@ -73,6 +80,19 @@ final class Curtain {
     private var loweredLocally = false
 
     var isUp: Bool { !windows.isEmpty }
+
+    private static let level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+
+    /// Stays for the life of the app: windows that come back after a display
+    /// reconfiguration finishes are swept even while the curtain is down.
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in Curtain.shared.closeStrays() }
+        }
+    }
 
     /// The number of devices streaming right now. Safe from any thread; the
     /// curtain follows on the main actor.
@@ -153,11 +173,24 @@ final class Curtain {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
         }
+        defer { closeStrays() }
         guard !windows.isEmpty else { return }
         for w in windows { w.orderOut(nil); w.close() }
         windows = []
         publish()
         clog("curtain: lowered")
+    }
+
+    /// Closes curtain-level windows of this app that are not the current curtain.
+    private func closeStrays() {
+        let current = Set(windows.map { $0.windowNumber })
+        // Closed windows stay in NSApp.windows until released; only the ones still on screen matter.
+        let onScreen = NSApp.windows.filter { $0.isVisible || $0.occlusionState.contains(.visible) }
+        let strays = CurtainPolicy.strays(onScreen, level: { $0.level.rawValue }, number: { $0.windowNumber },
+                                          curtainLevel: Self.level.rawValue, current: current)
+        guard !strays.isEmpty else { return }
+        for w in strays { w.orderOut(nil); w.close() }
+        clog("curtain: closed \(strays.count) stray window(s)")
     }
 
     /// Same number of screens: move the windows that are there, so their
@@ -207,7 +240,7 @@ final class Curtain {
         window.backgroundColor = .black
         window.isOpaque = true
         window.hasShadow = false
-        window.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+        window.level = Self.level
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         window.isReleasedWhenClosed = false

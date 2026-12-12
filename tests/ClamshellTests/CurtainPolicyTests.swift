@@ -23,4 +23,13 @@ final class CurtainPolicyTests: XCTestCase {
         XCTAssertFalse(CurtainPolicy.shouldBeUp(enabled: true, sessions: 0, loweredLocally: false))
         XCTAssertFalse(CurtainPolicy.shouldBeUp(enabled: false, sessions: 2, loweredLocally: false))
     }
+
+    func testStraysAreCurtainLevelWindowsNotInTheCurrentCurtain() {
+        // (number, level): 1 and 2 are the current curtain, 3 is a leftover, 4 is an ordinary window.
+        let all = [(1, 9), (2, 9), (3, 9), (4, 0)]
+        let strays = CurtainPolicy.strays(all, level: { $0.1 }, number: { $0.0 }, curtainLevel: 9, current: [1, 2])
+        XCTAssertEqual(strays.map { $0.0 }, [3])
+        let down = CurtainPolicy.strays(all, level: { $0.1 }, number: { $0.0 }, curtainLevel: 9, current: [])
+        XCTAssertEqual(down.map { $0.0 }, [1, 2, 3])
+    }
 }
