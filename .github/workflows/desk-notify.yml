@@ -1,8 +1,5 @@
 name: DeskNotify
 on:
-  push:
-    branches: [main]
-    paths: ['DeskNotify/**', 'DeskProtocol/**', 'DeskStubs/**', '.github/workflows/desk-notify.yml']
   pull_request:
     paths: ['DeskNotify/**', 'DeskProtocol/**', 'DeskStubs/**', '.github/workflows/desk-notify.yml']
 

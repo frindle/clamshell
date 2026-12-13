@@ -1,8 +1,5 @@
 name: DeskHost
 on:
-  push:
-    branches: [main]
-    paths: ['DeskHost/**', 'DeskProtocol/**', '.github/workflows/desk-host.yml']
   pull_request:
     paths: ['DeskHost/**', 'DeskProtocol/**', '.github/workflows/desk-host.yml']
 
