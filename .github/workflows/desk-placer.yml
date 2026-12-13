@@ -1,8 +1,5 @@
 name: DeskPlacer
 on:
-  push:
-    branches: [main]
-    paths: ['DeskPlacer/**', '.github/workflows/desk-placer.yml']
   pull_request:
     paths: ['DeskPlacer/**', '.github/workflows/desk-placer.yml']
 

@@ -1,8 +1,5 @@
 name: DeskStubs
 on:
-  push:
-    branches: [main]
-    paths: ['DeskStubs/**', '.github/workflows/desk-stubs.yml']
   pull_request:
     paths: ['DeskStubs/**', '.github/workflows/desk-stubs.yml']
 

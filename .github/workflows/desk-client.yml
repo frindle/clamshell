@@ -1,8 +1,5 @@
 name: DeskClient
 on:
-  push:
-    branches: [main]
-    paths: ['DeskClient/**', 'DeskProtocol/**', '.github/workflows/desk-client.yml']
   pull_request:
     paths: ['DeskClient/**', 'DeskProtocol/**', '.github/workflows/desk-client.yml']
 

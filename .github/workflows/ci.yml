@@ -1,7 +1,5 @@
 name: CI
 on:
-  push:
-    branches: [main]
   pull_request:
 
 # Pushes to main queue behind each other; a new push to a pull request

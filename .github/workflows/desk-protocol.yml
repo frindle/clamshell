@@ -1,8 +1,5 @@
 name: DeskProtocol
 on:
-  push:
-    branches: [main]
-    paths: ['DeskProtocol/**', 'PROTOCOL.md', 'Sources/Clamshell/Streaming/StreamProtocol.swift', '.github/workflows/desk-protocol.yml']
   pull_request:
     paths: ['DeskProtocol/**', 'PROTOCOL.md', 'Sources/Clamshell/Streaming/StreamProtocol.swift', '.github/workflows/desk-protocol.yml']
 
