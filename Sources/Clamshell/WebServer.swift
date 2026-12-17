@@ -692,6 +692,9 @@ final class WebServer {
                 let client = bound.map {
                     ClientAddress.resolve(peer: peer, headers: $0, trusted: HostAuth.storedTrustedProxies())
                 } ?? peer
+                // Unbound headers on /ws/c: it cannot be told whether this asked for the attention
+                // stream, so close it. Both kinds of client retry; none is ever sent to the wrong stream.
+                if attentionCapable && bound == nil { close(); return }
                 let wantsAttention = attentionCapable && (bound ?? []).contains {
                     $0.name.lowercased() == "sec-websocket-protocol" && $0.value.contains(AttentionService.subprotocol)
                 }
