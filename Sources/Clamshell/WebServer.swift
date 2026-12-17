@@ -202,6 +202,7 @@ final class WebServer {
         do {
             try startHTTP()
             try startStreamBridges()
+            AttentionService.shared.start()
             isRunning = true
             let bound = bindHosts.isEmpty ? "all interfaces" : bindHosts.joined(separator: ", ")
             clog("web access ON: http\(LANTLS.identity != nil ? "s" : "")://\(displayHost):\(httpPort) (bound to \(bound))")
@@ -232,6 +233,7 @@ final class WebServer {
         rebindWork = nil
         rebindAttempts = 0
         closeListeners()
+        AttentionService.shared.stop()
         isRunning = false
         clog("web access OFF")
     }
@@ -451,6 +453,10 @@ final class WebServer {
                  extraHeaders: ["Service-Worker-Allowed: /client"])
             return
         }
+        if path == "/client/attention.json" {
+            send(conn, status: "200 OK", contentType: "application/json", body: AttentionService.shared.stateJSON())
+            return
+        }
         if path.hasPrefix("/client/") {
             guard let root = Self.webclientRoot,
                   let fileURL = Self.resolveSafely(root: root, relativePath: String(path.dropFirst("/client/".count))),
@@ -558,7 +564,7 @@ final class WebServer {
     private func startStreamBridges() throws {
         var listeners: [NWListener] = []
         for (i, port) in Self.streamBridgePorts.enumerated() {
-            let targetPort = Self.streamTargetPorts[i]
+            let defaultTarget = Self.streamTargetPorts[i]
             // The browser's upgrade request says who is behind a tunnel (see
             // ClientAddress); the bridge reads it when the browser leg is ready.
             let upgradeHeaders = UpgradeHeaders()
@@ -575,7 +581,10 @@ final class WebServer {
             }
             for listener in ls {
                 listener.newConnectionHandler = { [weak self] browserWS in
-                    self?.streamBridge(browserWS, toPort: targetPort, upgradeHeaders: upgradeHeaders)
+                    // While a bot check waits, /ws/c (the only spare path the tunnel routes)
+                    // carries the attention stream; see AttentionService.
+                    let target = i == 2 ? (AttentionService.shared.streamPortIfPending() ?? defaultTarget) : defaultTarget
+                    self?.streamBridge(browserWS, toPort: target, upgradeHeaders: upgradeHeaders)
                 }
                 watch(listener)
                 listener.start(queue: queue)

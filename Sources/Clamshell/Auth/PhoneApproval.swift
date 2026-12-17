@@ -373,6 +373,20 @@ enum PushoverMessage {
         ]
     }
 
+    /// The bot-check push. Only the hostname goes in, never a page URL.
+    static func attentionForm(config: PhoneApprovalConfig, host: String) -> [String: String] {
+        [
+            "token": config.appToken,
+            "user": config.userKey,
+            "title": "Bot check: \(clip(host, 100))",
+            "message": "Tap to solve it on your phone.",
+            "url": config.baseURL + "/client?view=attention",
+            "url_title": "Open",
+            "priority": "1",
+            "ttl": "600",
+        ]
+    }
+
     static func encode(_ form: [String: String]) -> Data {
         var allowed = CharacterSet()
         allowed.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

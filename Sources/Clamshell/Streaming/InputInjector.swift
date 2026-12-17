@@ -51,9 +51,13 @@ final class InputInjector {
     /// the window can be dragged mid-session; explicit-selection v1 has no
     /// AX hide/move (see WindowHandoff/WindowHideSelfTest.swift), so the
     /// window stays wherever the user leaves it while streamed.
-    init(windowID: UInt32) {
+    /// `crop` (window-local points) narrows that to the part being streamed.
+    init(windowID: UInt32, crop: CGRect? = nil) {
         queue = Self.makeQueue()
-        core = Self.makeCore({ Self.liveWindowBounds(windowID) ?? .zero }, queue: queue)
+        core = Self.makeCore({
+            guard let frame = Self.liveWindowBounds(windowID) else { return .zero }
+            return crop.map { AttentionCrop.global($0, in: frame) } ?? frame
+        }, queue: queue)
         Self.warnIfNoAccessibilityPermission()
     }
 

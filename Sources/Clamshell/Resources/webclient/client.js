@@ -32,7 +32,10 @@ import {
 } from '/client/auth.js';
 
 const params = new URLSearchParams(location.search);
-const display = ['a', 'b', 'c'].includes(params.get('display')) ? params.get('display') : 'a';
+// ?view=attention shows only the part of the Mac that a bot check needs. The tunnel already
+// routes /ws/c, and while a check is pending the host points that bridge at the attention stream.
+const attentionView = params.get('view') === 'attention';
+const display = attentionView ? 'c' : ['a', 'b', 'c'].includes(params.get('display')) ? params.get('display') : 'a';
 const isPrimary = display === 'a';
 // The clipboard endpoint needs a token. The server writes it into this page;
 // a `?token=` in the address is used first, for a page opened with one.
@@ -1356,7 +1359,15 @@ setInterval(() => {
 }, 1000);
 
 // Decide the codec before the first HELLO (isConfigSupported is async).
-pickCodec(globalThis.VideoDecoder, h264Only).then((c) => { wantCodec = c; }, () => {}).finally(() => connect());
+pickCodec(globalThis.VideoDecoder, h264Only).then((c) => { wantCodec = c; }, () => {}).finally(() => (attentionView ? waitForAttention() : connect()));
+
+function waitForAttention() {
+  fetch('/client/attention.json', { cache: 'no-store' }).then((r) => r.json()).then((s) => {
+    if (s.pending && s.streamable) { hideStatus(); connect(); return; }
+    showStatus(s.pending ? `Bot check on ${s.host}, but no Brave window was found` : 'Nothing needs you');
+    setTimeout(waitForAttention, 3000);
+  }).catch(() => { showStatus('Nothing needs you'); setTimeout(waitForAttention, 3000); });
+}
 
 // MARK: - Password forms (Restart, Log in)
 // Real <form>s with autocomplete="username" / "current-password", so a password manager fills them.
