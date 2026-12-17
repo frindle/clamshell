@@ -276,7 +276,8 @@ function openSocket(id) {
     // tunnel on 443: the bridge ports speak TLS themselves.
     ? (location.port ? `wss://${location.hostname}:${BRIDGE_PORT}` : `wss://${location.host}/ws/${display}`)
     : `ws://${location.hostname}:${BRIDGE_PORT}`;
-  const sock = new WebSocket(wsUrl);
+  // The attention view asks /ws/c for the attention stream; no other client sends this.
+  const sock = attentionView ? new WebSocket(wsUrl, 'clamshell-attention') : new WebSocket(wsUrl);
   ws = sock;
   sock.binaryType = 'arraybuffer';
   const conn = { sock, flow: null, timers: {}, end: null, url: wsUrl, known: id.known, id };
@@ -382,6 +383,11 @@ function applyKnownChange(conn, change) {
 function scheduleReconnect({ delay = null, quiet = false } = {}) {
   if (!wantConnection || reconnectTimer) return;
   resetSessionState();
+  if (attentionView) { // after a clear or expiry say so, never retry into another display
+    showStatus('Nothing needs you');
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; waitForAttention(); }, 2000);
+    return;
+  }
   let left;
   if (delay === null) {
     reconnectAttempt++;
@@ -1070,7 +1076,7 @@ canvas.addEventListener('pointerdown', (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   sendButton(button, true, normFromEvent(e));
   // A mouse press captures the pointer when the host takes relative movement.
-  if (!pointerLocked && hostHas(CAP.relativeMouse) && canvas.requestPointerLock) {
+  if (!attentionView && !pointerLocked && hostHas(CAP.relativeMouse) && canvas.requestPointerLock) { // never in the attention view: the mouse must stay in the crop
     try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (err) { /* ignore */ }
   }
 });

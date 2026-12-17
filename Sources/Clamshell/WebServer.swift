@@ -572,19 +572,20 @@ final class WebServer {
                 let wsParams = LANTLS.parameters()
                 let wsOptions = NWProtocolWebSocket.Options()
                 wsOptions.autoReplyPing = true
-                wsOptions.setClientRequestHandler(queue) { _, headers in
+                wsOptions.setClientRequestHandler(queue) { subprotocols, headers in
                     upgradeHeaders.record(headers)
-                    return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+                    // Only the attention view asks for this; the answer must echo it or the browser refuses.
+                    let attention = i == 2 && subprotocols.contains(AttentionService.subprotocol)
+                    return NWProtocolWebSocket.Response(status: .accept, subprotocol: attention ? AttentionService.subprotocol : nil)
                 }
                 wsParams.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
                 return wsParams
             }
             for listener in ls {
                 listener.newConnectionHandler = { [weak self] browserWS in
-                    // While a bot check waits, /ws/c (the only spare path the tunnel routes)
-                    // carries the attention stream; see AttentionService.
-                    let target = i == 2 ? (AttentionService.shared.streamPortIfPending() ?? defaultTarget) : defaultTarget
-                    self?.streamBridge(browserWS, toPort: target, upgradeHeaders: upgradeHeaders)
+                    // /ws/c is the only spare path the tunnel routes: a connection that asked for the
+                    // attention subprotocol gets the attention stream, every other one display C.
+                    self?.streamBridge(browserWS, toPort: defaultTarget, upgradeHeaders: upgradeHeaders, attentionCapable: i == 2)
                 }
                 watch(listener)
                 listener.start(queue: queue)
@@ -612,7 +613,7 @@ final class WebServer {
     /// same one the iPad uses" per its own comment. Swapping `inner` to that
     /// avoids the broken combination entirely instead of debugging
     /// Network.framework's dual-role loopback behavior further.
-    private func streamBridge(_ browserWS: NWConnection, toPort targetPort: UInt16, upgradeHeaders: UpgradeHeaders) {
+    private func streamBridge(_ browserWS: NWConnection, toPort targetPort: UInt16, upgradeHeaders: UpgradeHeaders, attentionCapable: Bool = false) {
         // The inner leg is dialled once the browser leg is ready, so the
         // address found in the browser's upgrade request can go with it.
         var innerTask: URLSessionWebSocketTask?
@@ -687,17 +688,32 @@ final class WebServer {
                 // X-Forwarded-For, where this relay (127.0.0.1) is trusted.
                 readyReached = true
                 let peer = StreamGate.remoteAddress(of: browserWS)
-                let client = upgradeHeaders.bindAtReady().map {
+                let bound = upgradeHeaders.bindAtReady()
+                let client = bound.map {
                     ClientAddress.resolve(peer: peer, headers: $0, trusted: HostAuth.storedTrustedProxies())
                 } ?? peer
-                var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(targetPort)")!)
-                if !client.isEmpty { request.setValue(client, forHTTPHeaderField: "X-Forwarded-For") }
-                let inner = URLSession.shared.webSocketTask(with: request)
-                inner.maximumMessageSize = 64 << 20
-                innerTask = inner
-                inner.resume()
-                pumpBrowserToInner(inner)
-                pumpInnerToBrowser(inner)
+                let wantsAttention = attentionCapable && (bound ?? []).contains {
+                    $0.name.lowercased() == "sec-websocket-protocol" && $0.value.contains(AttentionService.subprotocol)
+                }
+                let dial: (UInt16) -> Void = { port in
+                    guard !closed else { return }
+                    var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)")!)
+                    if !client.isEmpty { request.setValue(client, forHTTPHeaderField: "X-Forwarded-For") }
+                    let inner = URLSession.shared.webSocketTask(with: request)
+                    inner.maximumMessageSize = 64 << 20
+                    innerTask = inner
+                    inner.resume()
+                    pumpBrowserToInner(inner)
+                    pumpInnerToBrowser(inner)
+                }
+                if wantsAttention {
+                    // The window is looked up now, not when the check was reported (see AttentionService).
+                    AttentionService.shared.prepareStream { [weak self] port in
+                        self?.queue.async { if let port { dial(port) } else { close() } }
+                    }
+                } else {
+                    dial(targetPort)
+                }
             }
         }
 

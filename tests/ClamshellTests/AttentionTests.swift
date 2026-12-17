@@ -75,12 +75,30 @@ final class AttentionTests: XCTestCase {
         XCTAssertEqual(f["ttl"], "600")
     }
 
+    private let good = "Host: 127.0.0.1:5931\r\nOrigin: chrome-extension://abc"
+
     func testRequestsMustBePostedAsJSON() {
         let s = AttentionService()
         let ok = #"{"source":"gc-csv-helper","host":"a.com"}"#
-        XCTAssertEqual(s.handle(head: "POST /attention/clear HTTP/1.1\r\nContent-Type: application/json", body: Data(#"{"source":"gc-csv-helper"}"#.utf8)), "204 No Content")
-        XCTAssertEqual(s.handle(head: "POST /attention HTTP/1.1\r\nContent-Type: text/plain", body: Data(ok.utf8)), "415 Unsupported Media Type")
+        XCTAssertEqual(s.handle(head: "POST /attention/clear HTTP/1.1\r\n\(good)\r\nContent-Type: application/json", body: Data(#"{"source":"gc-csv-helper"}"#.utf8)), "204 No Content")
+        XCTAssertEqual(s.handle(head: "POST /attention HTTP/1.1\r\n\(good)\r\nContent-Type: text/plain", body: Data(ok.utf8)), "415 Unsupported Media Type")
         XCTAssertEqual(s.handle(head: "GET /attention HTTP/1.1", body: Data()), "405 Method Not Allowed")
-        XCTAssertEqual(s.handle(head: "POST /attention HTTP/1.1\r\nContent-Type: application/json", body: Data("x".utf8)), "400 Bad Request")
+        XCTAssertEqual(s.handle(head: "POST /attention HTTP/1.1\r\n\(good)\r\nContent-Type: application/json", body: Data("x".utf8)), "400 Bad Request")
+    }
+
+    func testRebindingAndWebPagesAreRefused() {
+        let s = AttentionService()
+        let json = "Content-Type: application/json"
+        let body = Data(#"{"source":"gc-csv-helper"}"#.utf8)
+        XCTAssertEqual(s.handle(head: "POST /attention/clear HTTP/1.1\r\nHost: evil.com:5931\r\nOrigin: chrome-extension://abc\r\n\(json)", body: body), "403 Forbidden")
+        XCTAssertEqual(s.handle(head: "POST /attention/clear HTTP/1.1\r\nHost: 127.0.0.1:5931\r\nOrigin: https://evil.com\r\n\(json)", body: body), "403 Forbidden")
+        XCTAssertEqual(s.handle(head: "POST /attention/clear HTTP/1.1\r\nHost: 127.0.0.1:5931\r\n\(json)", body: body), "403 Forbidden")
+    }
+
+    func testContentLengthIsBounded() {
+        XCTAssertEqual(AttentionService.status(forContentLength: -1), "400 Bad Request")
+        XCTAssertEqual(AttentionService.status(forContentLength: 5000), "413 Payload Too Large")
+        XCTAssertNil(AttentionService.status(forContentLength: 0))
+        XCTAssertNil(AttentionService.status(forContentLength: 4096))
     }
 }

@@ -90,11 +90,17 @@ final class AttentionService {
     static let streamPort: UInt16 = 5921
     static let lifetime: TimeInterval = 600
 
+    /// The WebSocket subprotocol only the attention view asks for on /ws/c.
+    static let subprotocol = "clamshell-attention"
+    /// How long the phone waits for Brave's window to come back after the check was reported.
+    static let windowWait: TimeInterval = 5
+
     private struct Pending {
         let id = UUID()
         let source: AttentionSource
         let host: String
-        let windowID: UInt32?
+        let rect: CGRect?
+        var windowMissing = false
     }
 
     private let queue = DispatchQueue(label: "clamshell.attention")
@@ -136,13 +142,8 @@ final class AttentionService {
 
     // MARK: state
 
-    /// The port the display C bridge should dial instead of its usual one, while a stream is up.
-    func streamPortIfPending() -> UInt16? {
-        queue.sync { streamServer != nil ? Self.streamPort : nil }
-    }
-
     func stateJSON() -> Data {
-        let (isPending, host, streamable) = queue.sync { (pending != nil, pending?.host ?? "", pending?.windowID != nil) }
+        let (isPending, host, streamable) = queue.sync { (pending != nil, pending?.host ?? "", pending.map { !$0.windowMissing } ?? false) }
         let obj: [String: Any] = ["pending": isPending, "host": host, "streamable": streamable]
         return (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
     }
@@ -155,26 +156,48 @@ final class AttentionService {
         }
     }
 
+    /// Called when the phone connects. The window is looked up now and not when the check was
+    /// reported: the run's window may still be minimized then, so for up to `windowWait` seconds
+    /// it is looked up again. `done` gets the local stream port, or nil.
+    func prepareStream(_ done: @escaping (UInt16?) -> Void) {
+        queue.async { [self] in
+            guard let p = pending else { done(nil); return }
+            if streamServer != nil { done(Self.streamPort); return }
+            attempt(p.id, deadline: Date().addingTimeInterval(Self.windowWait), done)
+        }
+    }
+
+    private func attempt(_ id: UUID, deadline: Date, _ done: @escaping (UInt16?) -> Void) { // on queue
+        guard let p = pending, p.id == id else { done(nil); return }
+        if streamServer != nil { done(Self.streamPort); return }
+        guard let window = Self.frontBraveWindow() else {
+            if Date() < deadline {
+                queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.attempt(id, deadline: deadline, done) }
+            } else {
+                pending?.windowMissing = true
+                clog("attention: no Brave window found for \(p.host)")
+                done(nil)
+            }
+            return
+        }
+        let crop = p.rect.flatMap { AttentionCrop.local(rect: $0, window: window.frame) }
+        let server = StreamServer(source: .window(window.id), port: Self.streamPort, isPrimary: false,
+                                  loopbackOnly: true, windowCrop: crop)
+        streamServer = server
+        DispatchQueue.main.async {
+            do {
+                try server.start()
+                // Clicks land on whatever is on top, so Brave must be.
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.brave.Browser").first?.activate()
+            } catch { clog("attention: stream failed to start: \(error)") }
+            self.queue.async { done(Self.streamPort) }
+        }
+    }
+
     private func record(_ req: AttentionRequest) { // on queue
         clearPending()
-        let window = Self.frontBraveWindow()
-        let p = Pending(source: req.source, host: req.host, windowID: window?.id)
+        let p = Pending(source: req.source, host: req.host, rect: req.rect)
         pending = p
-        if let window {
-            let crop = req.rect.flatMap { AttentionCrop.local(rect: $0, window: window.frame) }
-            let server = StreamServer(source: .window(window.id), port: Self.streamPort, isPrimary: false,
-                                      loopbackOnly: true, windowCrop: crop)
-            streamServer = server
-            DispatchQueue.main.async {
-                do {
-                    try server.start()
-                    // Clicks land on whatever is on top, so Brave must be.
-                    NSRunningApplication.runningApplications(withBundleIdentifier: "com.brave.Browser").first?.activate()
-                } catch { clog("attention: stream failed to start: \(error)") }
-            }
-        } else {
-            clog("attention: no Brave window found for \(req.host)")
-        }
         queue.asyncAfter(deadline: .now() + Self.lifetime) { [weak self] in
             if self?.pending?.id == p.id { self?.clearPending() }
         }
@@ -217,11 +240,16 @@ final class AttentionService {
             let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self)
             let length = WebServer.headerFields(in: head).first { $0.name.lowercased() == "content-length" }
                 .flatMap { Int($0.value) } ?? 0
-            guard length <= 4096 else { self.reply(conn, "413 Payload Too Large"); return }
+            if let bad = Self.status(forContentLength: length) { self.reply(conn, bad); return }
             let body = buf[end.upperBound...]
             if body.count < length { self.receive(conn, buffer: buf); return }
             self.reply(conn, self.handle(head: head, body: Data(body.prefix(length))))
         }
+    }
+
+    /// nil when a body of this length is acceptable.
+    static func status(forContentLength n: Int) -> String? {
+        (0...4096).contains(n) ? nil : (n < 0 ? "400 Bad Request" : "413 Payload Too Large")
     }
 
     /// The status line for a request. Pure of the socket so a test can call it.
@@ -229,6 +257,12 @@ final class AttentionService {
         let line = head.split(separator: "\r\n").first.map(String.init) ?? ""
         let parts = line.split(separator: " ")
         guard parts.count >= 2, parts[0] == "POST" else { return "405 Method Not Allowed" }
+        // Only the extension's own requests to this exact address: a web page that rebinds a
+        // hostname to 127.0.0.1 would send another Host or no chrome-extension Origin.
+        let fields = WebServer.headerFields(in: head)
+        let hostHeader = fields.first { $0.name.lowercased() == "host" }?.value
+        let origin = fields.first { $0.name.lowercased() == "origin" }?.value ?? ""
+        guard hostHeader == "127.0.0.1:\(Self.port)", origin.hasPrefix("chrome-extension://") else { return "403 Forbidden" }
         // A web page can send a cross-site POST only as a "simple" request; requiring JSON
         // makes the browser ask first, and nothing here answers that.
         let type = WebServer.headerFields(in: head).first { $0.name.lowercased() == "content-type" }?.value.lowercased() ?? ""
