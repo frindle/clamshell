@@ -150,7 +150,8 @@ export function cleanName(raw) {
 }
 
 /** "Safari on Mac": ASCII, at most 64 bytes, from the user agent. */
-export function webDeviceName(ua) {
+// `touchPoints` (navigator.maxTouchPoints) tells an iPad that asks for desktop sites (Mac user agent) from a Mac.
+export function webDeviceName(ua, touchPoints = 0) {
   const s = String(ua || '');
   let browser = 'Browser';
   if (/Edg(e|A|iOS)?\//.test(s)) browser = 'Edge';
@@ -163,6 +164,7 @@ export function webDeviceName(ua) {
   else if (/Android/.test(s)) os = 'Android';
   else if (/CrOS/.test(s)) os = 'ChromeOS';
   else if (/Windows/.test(s)) os = 'Windows';
+  else if (/Macintosh/.test(s) && touchPoints > 1) os = 'iPad';
   else if (/Mac OS X|Macintosh/.test(s)) os = 'Mac';
   else if (/Linux|X11/.test(s)) os = 'Linux';
   const name = os ? `${browser} on ${os}` : browser;

@@ -21,6 +21,7 @@ import {
   CAP, hostHas, setHostCapabilities, protocolButton, claimsButton,
   encodeMouseMove, encodeMouseButton, encodeKey, encodeScroll, encodeMouseRelative, encodeButtonAtCursor,
 } from '/client/input.js';
+import { IDENTITY, clampView, pinchView, tapToNorm, touchMetrics } from '/client/zoom.js';
 import { AudioPlayer, audioSupported } from '/client/audio.js';
 import {
   fullscreenApi, isStandalone, fullscreenMode, loadStartFullscreen, saveStartFullscreen, shouldAutoEnter,
@@ -226,6 +227,8 @@ function loadIdentity() {
   if (!identityPromise) {
     identityPromise = (async () => {
       const store = typeof indexedDB === 'undefined' ? memoryStore() : idbStore();
+      // Ask the browser to keep the device key and saved Macs (best effort; WebKit may ignore it).
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
       if (!hasWebCrypto()) {
         // A plain http page: no key to prove anything with (see auth.js).
         return { store, deviceKey: null, known: new KnownHosts() };
@@ -278,7 +281,7 @@ function openSocket(id) {
   sock.binaryType = 'arraybuffer';
   const conn = { sock, flow: null, timers: {}, end: null, url: wsUrl, known: id.known, id };
   conn.flow = new AuthFlow({
-    deviceKey: id.deviceKey, deviceName: webDeviceName(navigator.userAgent), dialledURL: wsUrl,
+    deviceKey: id.deviceKey, deviceName: webDeviceName(navigator.userAgent, navigator.maxTouchPoints), dialledURL: wsUrl,
     known: id.known, carry: nextCarry || undefined, caps: WEB_CAPS, makeHello: helloMessage,
     emit: (action) => onFlowAction(conn, action),
   });
@@ -876,6 +879,11 @@ function requestKeyframe() { send(frameMsg(T.KEYFRAME_REQUEST)); }
 // MARK: - Input (mouse, keyboard, scroll)
 
 function normFromEvent(e) {
+  if (attentionView) { // through the current zoom and pan
+    return tapToNorm(e.clientX, e.clientY, zoomView,
+      { left: canvas.offsetLeft, top: canvas.offsetTop, w: canvas.offsetWidth, h: canvas.offsetHeight },
+      { w: canvas.width || 1, h: canvas.height || 1 });
+  }
   const rect = canvas.getBoundingClientRect();
   const cw = canvas.width || 1, ch = canvas.height || 1;
   const scale = Math.min(rect.width / cw, rect.height / ch);
@@ -944,6 +952,53 @@ let touchConsumed = false; // this gesture already did something; no click on li
 let longPressTimer = null;
 const TOUCH_SLOP = 8, LONG_PRESS_MS = 550;
 
+// Attention view: zoom and pan are only a CSS transform on the picture.
+let zoomView = IDENTITY;
+let pinchStart = null;
+function setZoom(v) {
+  zoomView = v;
+  canvas.style.transformOrigin = '0 0';
+  canvas.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.s})`;
+}
+if (attentionView) {
+  // iOS Safari would zoom the page itself: stop its gestures, multi-touch moves and double-tap zoom.
+  document.documentElement.style.touchAction = 'none';
+  document.body.style.touchAction = 'none';
+  const vp = document.querySelector('meta[name="viewport"]');
+  if (vp) vp.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+  // An iPad trackpad pinch arrives as gesture events and no touches: zoom the picture with it.
+  let gestureFrom = null;
+  for (const t of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(t, (e) => {
+      e.preventDefault();
+      if (touches.size > 0) return; // fingers: the pointer handlers do the pinch
+      const m = { x: e.clientX || innerWidth / 2, y: e.clientY || innerHeight / 2 };
+      if (t === 'gesturestart') gestureFrom = zoomView;
+      else if (t === 'gesturechange' && gestureFrom) {
+        setZoom(pinchView(gestureFrom, { dist: 1, mid: m }, { dist: e.scale || 1, mid: m }, canvas.offsetWidth, canvas.offsetHeight));
+      }
+    }, { passive: false });
+  }
+  // Fit the page to what is visible now: rotation, resize, the iOS address bar collapsing.
+  const fit = () => {
+    const vv = window.visualViewport;
+    const w = Math.round(vv ? vv.width : innerWidth), h = Math.round(vv ? vv.height : innerHeight);
+    for (const el of [document.documentElement, document.body]) { el.style.width = `${w}px`; el.style.height = `${h}px`; }
+    setZoom(clampView(zoomView, canvas.offsetWidth, canvas.offsetHeight));
+  };
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', () => { fit(); setTimeout(fit, 300); }); // iOS reports the old size at first
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+  fit();
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  let lastTouchEnd = 0;
+  document.addEventListener('touchend', (e) => {
+    const now = Date.now();
+    if (now - lastTouchEnd < 350) e.preventDefault();
+    lastTouchEnd = now;
+  }, { passive: false });
+}
+
 function touchDown(e) {
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size === 1) {
@@ -959,7 +1014,8 @@ function touchDown(e) {
   } else {
     clearTimeout(longPressTimer);
     if (touchDragging) { sendButton(0, false, lastPos); touchDragging = false; }
-    touchConsumed = true; // two fingers: scrolling
+    touchConsumed = true; // two fingers: scrolling (attention view: local pinch and pan)
+    if (attentionView && touches.size === 2) pinchStart = { from: zoomView, m: touchMetrics(...[...touches.values()]) };
   }
 }
 function touchMove(e) {
@@ -967,6 +1023,12 @@ function touchMove(e) {
   if (!prev) return;
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size >= 2) {
+    if (attentionView) { // never sent to the Mac
+      if (pinchStart && touches.size === 2) {
+        setZoom(pinchView(pinchStart.from, pinchStart.m, touchMetrics(...[...touches.values()]), canvas.offsetWidth, canvas.offsetHeight));
+      }
+      return;
+    }
     // Content follows the fingers. Each finger reports, so share it out.
     const n = touches.size;
     send(frameMsg(T.SCROLL, concat(f32(-(e.clientX - prev.x) * 2 / n), f32(-(e.clientY - prev.y) * 2 / n))));
@@ -1042,6 +1104,15 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (attentionView) { // nothing here goes to the Mac: the wheel only moves the picture
+    const m = { x: e.clientX, y: e.clientY }, w = canvas.offsetWidth, h = canvas.offsetHeight;
+    if (e.ctrlKey || e.deltaMode !== 0) { // trackpad pinch (ctrl+wheel) or a mouse wheel: zoom
+      setZoom(pinchView(zoomView, { dist: 100, mid: m }, { dist: 100 * Math.exp(-e.deltaY / (e.deltaMode ? 10 : 100)), mid: m }, w, h));
+    } else { // trackpad scroll: pan
+      setZoom(clampView({ s: zoomView.s, tx: zoomView.tx - e.deltaX, ty: zoomView.ty - e.deltaY }, w, h));
+    }
+    return;
+  }
   // Normalize LINE/PAGE deltaMode to an approximate pixel value.
   const mul = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
   send(encodeScroll(e.deltaX * mul, e.deltaY * mul));

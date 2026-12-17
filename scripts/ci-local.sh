@@ -42,7 +42,8 @@ step_hello() {
 
 step_input() {
   node tests/test-webclient-fullscreen.js || return 1
-  node tests/test-webclient-input.js
+  node tests/test-webclient-input.js || return 1
+  node tests/test-webclient-zoom.js
 }
 
 step_login_sw() {
