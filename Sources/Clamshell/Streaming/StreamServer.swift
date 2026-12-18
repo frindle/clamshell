@@ -73,6 +73,8 @@ extension StreamServer {
 final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let source: StreamSource
     private let port: UInt16
+    /// Window sources only: the part of the window to stream, in window-local points (attention view).
+    private let windowCrop: CGRect?
     /// The primary server (main display, base port) also carries system audio
     /// and clipboard sync; secondary displays are video+input only.
     private let isPrimary: Bool
@@ -185,7 +187,8 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     /// (0 = Display A), told to clients in HOST_INFO; nil for a window.
     init(source: StreamSource, port: UInt16 = streamDefaultPort, isPrimary: Bool = true,
          auth: HostAuth = .shared, displayIndex: Int? = nil, loopbackOnly: Bool = false,
-         startsMedia: Bool = true) {
+         startsMedia: Bool = true, windowCrop: CGRect? = nil) {
+        self.windowCrop = windowCrop
         self.source = source
         self.port = port
         self.isPrimary = isPrimary
@@ -695,8 +698,14 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     // real backing-store pixel size (no cheap way to read a
                     // window's owning screen's backingScaleFactor from
                     // SCWindow alone) — upgrade if Retina windows look soft.
-                    pxWidth = max(Int(scWindow.frame.width), 1)
-                    pxHeight = max(Int(scWindow.frame.height), 1)
+                    if let crop = self.windowCrop {
+                        let size = AttentionCrop.pixelSize(crop)
+                        pxWidth = size.width
+                        pxHeight = size.height
+                    } else {
+                        pxWidth = max(Int(scWindow.frame.width), 1)
+                        pxHeight = max(Int(scWindow.frame.height), 1)
+                    }
                     refresh = 60
                     filter = SCContentFilter(desktopIndependentWindow: scWindow)
                     capturedDisplayID = nil
@@ -710,6 +719,7 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                 let audioEncoder = self.isPrimary ? AudioEncoder() : nil
                 let config = self.makeConfiguration(width: pxWidth, height: pxHeight, refresh: refresh,
                                                     withAudio: audioEncoder != nil)
+                if case .window = self.source, let crop = self.windowCrop { config.sourceRect = crop }
 
                 let stream = SCStream(filter: filter, configuration: config, delegate: self)
                 try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.videoQueue)
@@ -767,7 +777,7 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     switch source {
                     case .display(let displayID):
                         self.injector = InputInjector(displayID: capturedDisplayID ?? displayID)
-                    case .window(let windowID): self.injector = InputInjector(windowID: windowID)
+                    case .window(let windowID): self.injector = InputInjector(windowID: windowID, crop: self.windowCrop)
                     }
                     self.send(StreamMessage.helloAck(codec: encoder.codec,
                                                      width: UInt32(pxWidth), height: UInt32(pxHeight),

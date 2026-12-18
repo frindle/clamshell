@@ -21,6 +21,7 @@ import {
   CAP, hostHas, setHostCapabilities, protocolButton, claimsButton,
   encodeMouseMove, encodeMouseButton, encodeKey, encodeScroll, encodeMouseRelative, encodeButtonAtCursor,
 } from '/client/input.js';
+import { IDENTITY, clampView, pinchView, tapToNorm, touchMetrics } from '/client/zoom.js';
 import { AudioPlayer, audioSupported } from '/client/audio.js';
 import {
   fullscreenApi, isStandalone, fullscreenMode, loadStartFullscreen, saveStartFullscreen, shouldAutoEnter,
@@ -32,7 +33,10 @@ import {
 } from '/client/auth.js';
 
 const params = new URLSearchParams(location.search);
-const display = ['a', 'b', 'c'].includes(params.get('display')) ? params.get('display') : 'a';
+// ?view=attention shows only the part of the Mac that a bot check needs. The tunnel already
+// routes /ws/c, and while a check is pending the host points that bridge at the attention stream.
+const attentionView = params.get('view') === 'attention';
+const display = attentionView ? 'c' : ['a', 'b', 'c'].includes(params.get('display')) ? params.get('display') : 'a';
 const isPrimary = display === 'a';
 // The clipboard endpoint needs a token. The server writes it into this page;
 // a `?token=` in the address is used first, for a page opened with one.
@@ -223,6 +227,8 @@ function loadIdentity() {
   if (!identityPromise) {
     identityPromise = (async () => {
       const store = typeof indexedDB === 'undefined' ? memoryStore() : idbStore();
+      // Ask the browser to keep the device key and saved Macs (best effort; WebKit may ignore it).
+      try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* ignore */ }
       if (!hasWebCrypto()) {
         // A plain http page: no key to prove anything with (see auth.js).
         return { store, deviceKey: null, known: new KnownHosts() };
@@ -270,12 +276,13 @@ function openSocket(id) {
     // tunnel on 443: the bridge ports speak TLS themselves.
     ? (location.port ? `wss://${location.hostname}:${BRIDGE_PORT}` : `wss://${location.host}/ws/${display}`)
     : `ws://${location.hostname}:${BRIDGE_PORT}`;
-  const sock = new WebSocket(wsUrl);
+  // The attention view asks /ws/c for the attention stream; no other client sends this.
+  const sock = attentionView ? new WebSocket(wsUrl, 'clamshell-attention') : new WebSocket(wsUrl);
   ws = sock;
   sock.binaryType = 'arraybuffer';
   const conn = { sock, flow: null, timers: {}, end: null, url: wsUrl, known: id.known, id };
   conn.flow = new AuthFlow({
-    deviceKey: id.deviceKey, deviceName: webDeviceName(navigator.userAgent), dialledURL: wsUrl,
+    deviceKey: id.deviceKey, deviceName: webDeviceName(navigator.userAgent, navigator.maxTouchPoints), dialledURL: wsUrl,
     known: id.known, carry: nextCarry || undefined, caps: WEB_CAPS, makeHello: helloMessage,
     emit: (action) => onFlowAction(conn, action),
   });
@@ -376,6 +383,11 @@ function applyKnownChange(conn, change) {
 function scheduleReconnect({ delay = null, quiet = false } = {}) {
   if (!wantConnection || reconnectTimer) return;
   resetSessionState();
+  if (attentionView) { // after a clear or expiry say so, never retry into another display
+    showStatus('Nothing needs you');
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; waitForAttention(); }, 2000);
+    return;
+  }
   let left;
   if (delay === null) {
     reconnectAttempt++;
@@ -873,6 +885,11 @@ function requestKeyframe() { send(frameMsg(T.KEYFRAME_REQUEST)); }
 // MARK: - Input (mouse, keyboard, scroll)
 
 function normFromEvent(e) {
+  if (attentionView) { // through the current zoom and pan
+    return tapToNorm(e.clientX, e.clientY, zoomView,
+      { left: canvas.offsetLeft, top: canvas.offsetTop, w: canvas.offsetWidth, h: canvas.offsetHeight },
+      { w: canvas.width || 1, h: canvas.height || 1 });
+  }
   const rect = canvas.getBoundingClientRect();
   const cw = canvas.width || 1, ch = canvas.height || 1;
   const scale = Math.min(rect.width / cw, rect.height / ch);
@@ -941,6 +958,53 @@ let touchConsumed = false; // this gesture already did something; no click on li
 let longPressTimer = null;
 const TOUCH_SLOP = 8, LONG_PRESS_MS = 550;
 
+// Attention view: zoom and pan are only a CSS transform on the picture.
+let zoomView = IDENTITY;
+let pinchStart = null;
+function setZoom(v) {
+  zoomView = v;
+  canvas.style.transformOrigin = '0 0';
+  canvas.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.s})`;
+}
+if (attentionView) {
+  // iOS Safari would zoom the page itself: stop its gestures, multi-touch moves and double-tap zoom.
+  document.documentElement.style.touchAction = 'none';
+  document.body.style.touchAction = 'none';
+  const vp = document.querySelector('meta[name="viewport"]');
+  if (vp) vp.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+  // An iPad trackpad pinch arrives as gesture events and no touches: zoom the picture with it.
+  let gestureFrom = null;
+  for (const t of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(t, (e) => {
+      e.preventDefault();
+      if (touches.size > 0) return; // fingers: the pointer handlers do the pinch
+      const m = { x: e.clientX || innerWidth / 2, y: e.clientY || innerHeight / 2 };
+      if (t === 'gesturestart') gestureFrom = zoomView;
+      else if (t === 'gesturechange' && gestureFrom) {
+        setZoom(pinchView(gestureFrom, { dist: 1, mid: m }, { dist: e.scale || 1, mid: m }, canvas.offsetWidth, canvas.offsetHeight));
+      }
+    }, { passive: false });
+  }
+  // Fit the page to what is visible now: rotation, resize, the iOS address bar collapsing.
+  const fit = () => {
+    const vv = window.visualViewport;
+    const w = Math.round(vv ? vv.width : innerWidth), h = Math.round(vv ? vv.height : innerHeight);
+    for (const el of [document.documentElement, document.body]) { el.style.width = `${w}px`; el.style.height = `${h}px`; }
+    setZoom(clampView(zoomView, canvas.offsetWidth, canvas.offsetHeight));
+  };
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', () => { fit(); setTimeout(fit, 300); }); // iOS reports the old size at first
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+  fit();
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  let lastTouchEnd = 0;
+  document.addEventListener('touchend', (e) => {
+    const now = Date.now();
+    if (now - lastTouchEnd < 350) e.preventDefault();
+    lastTouchEnd = now;
+  }, { passive: false });
+}
+
 function touchDown(e) {
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size === 1) {
@@ -956,7 +1020,8 @@ function touchDown(e) {
   } else {
     clearTimeout(longPressTimer);
     if (touchDragging) { sendButton(0, false, lastPos); touchDragging = false; }
-    touchConsumed = true; // two fingers: scrolling
+    touchConsumed = true; // two fingers: scrolling (attention view: local pinch and pan)
+    if (attentionView && touches.size === 2) pinchStart = { from: zoomView, m: touchMetrics(...[...touches.values()]) };
   }
 }
 function touchMove(e) {
@@ -964,6 +1029,12 @@ function touchMove(e) {
   if (!prev) return;
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size >= 2) {
+    if (attentionView) { // never sent to the Mac
+      if (pinchStart && touches.size === 2) {
+        setZoom(pinchView(pinchStart.from, pinchStart.m, touchMetrics(...[...touches.values()]), canvas.offsetWidth, canvas.offsetHeight));
+      }
+      return;
+    }
     // Content follows the fingers. Each finger reports, so share it out.
     const n = touches.size;
     send(frameMsg(T.SCROLL, concat(f32(-(e.clientX - prev.x) * 2 / n), f32(-(e.clientY - prev.y) * 2 / n))));
@@ -1005,7 +1076,7 @@ canvas.addEventListener('pointerdown', (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   sendButton(button, true, normFromEvent(e));
   // A mouse press captures the pointer when the host takes relative movement.
-  if (!pointerLocked && hostHas(CAP.relativeMouse) && canvas.requestPointerLock) {
+  if (!attentionView && !pointerLocked && hostHas(CAP.relativeMouse) && canvas.requestPointerLock) { // never in the attention view: the mouse must stay in the crop
     try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (err) { /* ignore */ }
   }
 });
@@ -1039,6 +1110,15 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (attentionView) { // nothing here goes to the Mac: the wheel only moves the picture
+    const m = { x: e.clientX, y: e.clientY }, w = canvas.offsetWidth, h = canvas.offsetHeight;
+    if (e.ctrlKey || e.deltaMode !== 0) { // trackpad pinch (ctrl+wheel) or a mouse wheel: zoom
+      setZoom(pinchView(zoomView, { dist: 100, mid: m }, { dist: 100 * Math.exp(-e.deltaY / (e.deltaMode ? 10 : 100)), mid: m }, w, h));
+    } else { // trackpad scroll: pan
+      setZoom(clampView({ s: zoomView.s, tx: zoomView.tx - e.deltaX, ty: zoomView.ty - e.deltaY }, w, h));
+    }
+    return;
+  }
   // Normalize LINE/PAGE deltaMode to an approximate pixel value.
   const mul = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
   send(encodeScroll(e.deltaX * mul, e.deltaY * mul));
@@ -1356,7 +1436,15 @@ setInterval(() => {
 }, 1000);
 
 // Decide the codec before the first HELLO (isConfigSupported is async).
-pickCodec(globalThis.VideoDecoder, h264Only).then((c) => { wantCodec = c; }, () => {}).finally(() => connect());
+pickCodec(globalThis.VideoDecoder, h264Only).then((c) => { wantCodec = c; }, () => {}).finally(() => (attentionView ? waitForAttention() : connect()));
+
+function waitForAttention() {
+  fetch('/client/attention.json', { cache: 'no-store' }).then((r) => r.json()).then((s) => {
+    if (s.pending && s.streamable) { hideStatus(); connect(); return; }
+    showStatus(s.pending ? `Bot check on ${s.host}, but no Brave window was found` : 'Nothing needs you');
+    setTimeout(waitForAttention, 3000);
+  }).catch(() => { showStatus('Nothing needs you'); setTimeout(waitForAttention, 3000); });
+}
 
 // MARK: - Password forms (Restart, Log in)
 // Real <form>s with autocomplete="username" / "current-password", so a password manager fills them.
