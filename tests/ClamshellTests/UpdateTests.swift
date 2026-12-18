@@ -267,4 +267,35 @@ final class SafeUpdateTests: XCTestCase {
         XCTAssertEqual(p["ProgramArguments"] as? [String], ["/Applications/Clam & <Shell>.app/Contents/MacOS/Clamshell"])
         XCTAssertEqual(SafeUpdate.fallbackAgentURL(home: "/Users/x").path, "/Users/x/Library/LaunchAgents/com.frindle.clamshell.agent.plist")
     }
+
+    // The launch agent runs the app with the relative argv `Contents/MacOS/Clamshell`.
+    func testPidsFindsAppStartedWithRelativeArgv() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("pids-\(UUID().uuidString).app")
+        let macos = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        // A fresh build, not a copy of /bin/sleep: macOS kills relocated system binaries.
+        let cc = Process()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        cc.arguments = ["-x", "c", "-", "-o", macos.appendingPathComponent("Clamshell").path]
+        let src = Pipe()
+        cc.standardInput = src
+        try cc.run()
+        src.fileHandleForWriting.write(Data("#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n".utf8))
+        try src.fileHandleForWriting.close()
+        cc.waitUntilExit()
+        try XCTSkipUnless(cc.terminationStatus == 0, "no C compiler")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "cd \"$1\" && exec Contents/MacOS/Clamshell", "sh", app.path]
+        try p.run()
+        defer { p.terminate() }
+        var found: [Int32] = []
+        for _ in 0..<50 where found.isEmpty {
+            Thread.sleep(forTimeInterval: 0.1)
+            found = SafeUpdateOps.pids(ofApp: app.path)
+        }
+        XCTAssertEqual(found, [p.processIdentifier])
+        XCTAssertEqual(SafeUpdateOps.pids(ofApp: "/nonexistent/Other.app"), [])
+    }
 }

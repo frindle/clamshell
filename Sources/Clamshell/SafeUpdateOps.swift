@@ -58,9 +58,19 @@ enum SafeUpdateOps {
         return err == 0
     }
 
+    /// Matched by executable path, not argv: the launch agent starts the app
+    /// with the relative argv `Contents/MacOS/Clamshell`, which a full-path
+    /// `pgrep -f` never matched, so restarts and rollbacks missed it.
     static func pids(ofApp appPath: String) -> [Int32] {
-        let pattern = NSRegularExpression.escapedPattern(for: appPath + "/Contents/MacOS/Clamshell") + "$"
-        return SafeUpdate.parsePIDs(capture("/usr/bin/pgrep", ["-f", pattern]).output, excluding: getpid())
+        let exe = URL(fileURLWithPath: appPath + "/Contents/MacOS/Clamshell").resolvingSymlinksInPath().path
+        return SafeUpdate.parsePIDs(capture("/usr/bin/pgrep", ["-x", "Clamshell"]).output, excluding: getpid())
+            .filter { executablePath(of: $0) == exe }
+    }
+
+    static func executablePath(of pid: Int32) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
     }
 
     static func processExists(_ pid: Int32) -> Bool {
