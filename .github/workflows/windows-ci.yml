@@ -12,19 +12,19 @@ concurrency:
 jobs:
   build:
     name: Windows build
-    # Pushes to this repo's own branches run on our own Windows VM (label
-    # clamshell-win, the build runner). The push run already covers PRs from this repo's branches,
-    # so those skip. PRs from forks never touch the VM: they run on GitHub's
-    # windows-latest instead.
+    # Runs on GitHub's windows-latest: free for this public repo, and it has a
+    # virtual display, so the desktop steps run here too. The push run already
+    # covers PRs from this repo's branches, so those skip.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Windows","X64","clamshell-win"]') || 'windows-latest' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      # The clip steps in the script call ffmpeg from PATH. Our VM has it
-      # installed; windows-latest doesn't, but has chocolatey. Chocolatey's feed
+      # The clip steps in the script call ffmpeg from PATH. windows-latest
+      # doesn't have it, but has chocolatey. Chocolatey's feed
       # sometimes times out and choco still exits 0, so try 3 times and fail
       # here if ffmpeg is still missing: ci-auto-retry.yml re-runs a failed
       # install step, but not a failed check.
@@ -37,41 +37,7 @@ jobs:
             $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
           }
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { throw "ffmpeg still missing after 3 chocolatey tries" }
-      # Every check lives in scripts/ci-local.ps1. windows-latest presents a
-      # virtual display, so there it runs everything, desktop steps included. On
-      # our VM this job skips the three desktop steps (live smoke, GUI smoke,
-      # end-to-end connect); the next job runs them on windows-latest. So nothing
-      # waits for the VM's screen, even while someone is in over Remote Desktop.
+      # Every check lives in scripts/ci-local.ps1, desktop steps included.
       - name: Windows checks
         shell: pwsh
-        run: pwsh -File scripts/ci-local.ps1 ${{ runner.environment == 'self-hosted' && '-SkipDesktop' || '' }}
-
-  desktop:
-    name: Windows desktop tests
-    # The desktop steps need a real screen. Our VM's only session is taken off
-    # the screen whenever someone is in over Remote Desktop (Windows 11 Pro has
-    # one), so these run on GitHub's windows-latest instead: it has a virtual
-    # display, and it is free for this public repo. Fork PRs get these steps in
-    # the job above.
-    needs: build
-    if: github.event_name == 'push'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      # Same as the build job: chocolatey sometimes times out and still exits 0.
-      - name: Install ffmpeg if missing
-        shell: pwsh
-        run: |
-          for ($i = 1; $i -le 3 -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue); $i++) {
-            if ($i -gt 1) { Start-Sleep -Seconds (20 * ($i - 1)) }
-            choco install ffmpeg -y --no-progress
-            $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-          }
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { throw "ffmpeg still missing after 3 chocolatey tries" }
-      - name: Windows desktop checks
-        shell: pwsh
-        run: pwsh -File scripts/ci-local.ps1 -DesktopOnly
+        run: pwsh -File scripts/ci-local.ps1
