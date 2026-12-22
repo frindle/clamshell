@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// What a client asks the Mac's virtual display to be, parsed from the
 /// trailing bytes of HELLO or from CLIENT_DISPLAYS (PROTOCOL.md "Client
@@ -83,5 +84,15 @@ enum SessionResize {
         guard let w = displayWidthPx, let h = displayHeightPx, w > 0, h > 0 else { return .keep }
         if w == sessionWidthPx && h == sessionHeightPx { return .keep }
         return .rebuild(widthPx: w, heightPx: h)
+    }
+
+    /// The display to capture for `display`: the one it mirrors, if it is a
+    /// mirror. A collapse mirrors the physical display onto our virtual one,
+    /// and a mirror's own mode can be anything (1600x1200 under a 2744x1348
+    /// virtual display), with the picture letterboxed inside it.
+    static func captureDisplay(for display: CGDirectDisplayID,
+                               mirrorOf: (CGDirectDisplayID) -> CGDirectDisplayID = CGDisplayMirrorsDisplay) -> CGDirectDisplayID {
+        let master = mirrorOf(display)
+        return master == kCGNullDirectDisplay ? display : master
     }
 }

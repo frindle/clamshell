@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 @testable import Clamshell
 
 final class ClientDisplayRequestTests: XCTestCase {
@@ -76,5 +77,13 @@ final class ClientDisplayRequestTests: XCTestCase {
                                             displayWidthPx: nil, displayHeightPx: nil), .keep)
         XCTAssertEqual(SessionResize.decide(sessionWidthPx: 2732, sessionHeightPx: 2048,
                                             displayWidthPx: 0, displayHeightPx: 0), .keep)
+    }
+
+    func testCaptureFollowsTheDisplayAMirrorShows() {
+        let mirrors: [CGDirectDisplayID: CGDirectDisplayID] = [1: 136] // physical 1 mirrors virtual 136
+        let mirrorOf = { (d: CGDirectDisplayID) in mirrors[d] ?? kCGNullDirectDisplay }
+        XCTAssertEqual(SessionResize.captureDisplay(for: 1, mirrorOf: mirrorOf), 136)
+        XCTAssertEqual(SessionResize.captureDisplay(for: 136, mirrorOf: mirrorOf), 136)
+        XCTAssertEqual(SessionResize.captureDisplay(for: 2, mirrorOf: mirrorOf), 2)
     }
 }

@@ -23,12 +23,18 @@ enum StreamSource {
 
 extension StreamServer {
     /// Resolves the current target display ID, preferring:
-    /// a. the original display if it's still present in shareable content,
+    /// a. the original display if it's still present in shareable content
+    ///    (or, while it is a mirror, the display it mirrors),
     /// b. otherwise an active VIRTUAL display if one exists,
     /// c. otherwise CGMainDisplayID() if that is present in shareable content.
     /// Returns nil if nothing at all can be found.
     func resolveCurrentTargetDisplayID(content: SCShareableContent, originalDisplayID: CGDirectDisplayID) -> CGDirectDisplayID? {
         // a. Try the display it was originally constructed with
+        let shown = SessionResize.captureDisplay(for: originalDisplayID)
+        if shown != originalDisplayID, content.displays.contains(where: { $0.displayID == shown }) {
+            clog("STREAM: display \(originalDisplayID) mirrors \(shown); using \(shown)")
+            return shown
+        }
         if content.displays.contains(where: { $0.displayID == originalDisplayID }) {
             clog("STREAM: using original display \(originalDisplayID)")
             return originalDisplayID
@@ -58,14 +64,6 @@ extension StreamServer {
         // Nothing found at all
         clog("STREAM: no suitable display found in shareable content")
         return nil
-    }
-
-    /// Re-evaluate the capture target when a display configuration change occurs.
-    /// This method is called by StreamFleet to handle reconfiguration events.
-    func updateCaptureTarget() {
-        // We can't easily restart an active stream without tearing down clients,
-        // but we've already made the system resilient in startSession()
-        clog("STREAM: Capture target updated due to display configuration change")
     }
 }
 
@@ -859,6 +857,8 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                     guard let display = content.displays.first(where: { $0.displayID == did }) else { return }
                     let filter = SCContentFilter(display: display, excludingWindows: Curtain.excludedWindows(in: content))
                     try await stream.updateContentFilter(filter)
+                    // A retarget that landed meanwhile was just undone by this older filter.
+                    self.queue.async { if self.stream === stream, self.captureDisplayID != did { self.curtainChanged() } }
                 } catch {
                     clog("STREAM: could not update the capture filter for the curtain (\(error))")
                 }
@@ -869,6 +869,11 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private func checkDisplaySize(retriesLeft: Int) {
         guard case .display = source, let stream, let oldEncoder = encoder, let did = captureDisplayID,
               connection != nil, !resizing else { return }
+        let shown = SessionResize.captureDisplay(for: did)
+        if shown != did {
+            retarget(to: shown)
+            return
+        }
         let mode = CGDisplayCopyDisplayMode(did)
         switch SessionResize.decide(sessionWidthPx: sessionWidthPx, sessionHeightPx: sessionHeightPx,
                                     displayWidthPx: mode?.pixelWidth, displayHeightPx: mode?.pixelHeight) {
@@ -934,6 +939,52 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                                     hardwareEncoder: newEncoder.isHardware))
         clog("STREAM: resized in place — \(newEncoder.codec) \(widthPx)x\(heightPx)")
         checkDisplaySize(retriesLeft: 0) // it may have moved again meanwhile
+    }
+
+    /// The captured display became a mirror (a collapse mirrors the physical
+    /// display onto our virtual one). Capture the display it shows instead,
+    /// and map input and the cursor to it, without a reconnect; the size
+    /// check that follows resizes the stream to it.
+    private func retarget(to master: CGDirectDisplayID) {
+        guard let stream, let from = captureDisplayID, connection != nil, !resizing else { return }
+        resizing = true
+        let sessionConn = connection
+        captureDisplayID = master // a curtain change from now on filters the new display
+        clog("STREAM: display \(from) now mirrors \(master) — capturing \(master) instead")
+        Task {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first(where: { $0.displayID == master }) else {
+                    // Keep the capture we have: dropping the client here would loop, as a
+                    // reconnect lands on the same mirror while its master is not shareable.
+                    self.queue.async {
+                        guard self.connection === sessionConn, self.stream === stream else { return }
+                        clog("STREAM: display \(master) is not shareable — staying on \(from)")
+                        self.captureDisplayID = from
+                        self.resizing = false
+                    }
+                    return
+                }
+                try await stream.updateContentFilter(
+                    SCContentFilter(display: display, excludingWindows: Curtain.excludedWindows(in: content)))
+                self.queue.async {
+                    guard self.connection === sessionConn, self.stream === stream else { return }
+                    self.resizing = false
+                    self.injector?.releaseAll() // like teardown: nothing stays held on the old mapping
+                    self.injector = InputInjector(displayID: master)
+                    self.cursorTimer?.cancel()
+                    self.lastSentCursor = nil
+                    self.startCursorReporting(displayID: master)
+                    self.checkDisplaySize(retriesLeft: 6)
+                }
+            } catch {
+                self.queue.async {
+                    guard self.connection === sessionConn else { return }
+                    clog("STREAM: could not capture display \(master) (\(error)) — dropping the client so it reconnects")
+                    self.teardownSession()
+                }
+            }
+        }
     }
 
     /// A session failed while starting. Tear down only if the connection that
@@ -1124,8 +1175,8 @@ final class StreamFleet {
         let fleet = Unmanaged<StreamFleet>.fromOpaque(userInfo).takeUnretainedValue()
         if flags.contains(.addFlag) || flags.contains(.removeFlag) {
             DispatchQueue.main.async { fleet.rebuildSoon() }
-        } else if flags.contains(.setModeFlag) || flags.contains(.desktopShapeChangedFlag) {
-            // Same displays, new size: the sessions resize themselves.
+        } else if flags.contains(.setModeFlag) || flags.contains(.desktopShapeChangedFlag) || flags.contains(.mirrorFlag) {
+            // Same displays, new size or now a mirror: the sessions resize or retarget themselves.
             DispatchQueue.main.async { fleet.displaySizeChanged() }
         }
     }
@@ -1261,7 +1312,7 @@ final class StreamFleet {
             var served: [HostDirectory.Display] = []
             for (i, id) in plan.order.enumerated() {
                 let port = basePort + UInt16(i)
-                // shortcut: a kept server still names its first display for the next HELLO (it falls back to our virtual display when that one is gone); retarget it if a reconnect ever lands on the wrong display.
+                // shortcut: a kept server still names its first display for the next HELLO (it captures the display that one mirrors, or falls back to our virtual display when it is gone); retarget it if a reconnect ever lands on the wrong display.
                 if let s = kept.first(where: { $0.portNumber == port }) {
                     clog("STREAM: port \(port) keeps its client on display \(id)")
                     servers.append(s)
