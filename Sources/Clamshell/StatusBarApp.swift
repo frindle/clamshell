@@ -275,9 +275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor
     func applicationWillTerminate(_ notification: Notification) {
         Curtain.shared.lower()
-        guard coordinator.state != .idle else { return }
-        clog("quitting while collapsed — restoring before exit")
-        coordinator.restore()
+        if coordinator.state != .idle {
+            clog("quitting while collapsed — restoring before exit")
+            coordinator.restore()
+        }
+        if Curtain.exitNonZeroOnTerminate { exit(1) }
     }
 
     /// Compares the running bundle version against the latest GitHub release
