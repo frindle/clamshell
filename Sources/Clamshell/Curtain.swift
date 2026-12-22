@@ -58,6 +58,32 @@ enum CurtainPolicy {
                           curtainLevel: Int, current: Set<Int>) -> [W] {
         all.filter { level($0) == curtainLevel && !current.contains(number($0)) }
     }
+
+    /// Window numbers in a CGWindowList snapshot owned by `pid` at the curtain's
+    /// level and not in the current curtain: what the window server still shows
+    /// after AppKit lost track of a window (#109).
+    static func orphanNumbers(_ info: [[String: Any]], pid: Int32, curtainLevel: Int, current: Set<Int>) -> [Int] {
+        info.compactMap { d in
+            guard (d[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (d[kCGWindowLayer as String] as? NSNumber)?.intValue == curtainLevel,
+                  let n = (d[kCGWindowNumber as String] as? NSNumber)?.intValue,
+                  !current.contains(n) else { return nil }
+            return n
+        }
+    }
+
+    enum OrphanAction: Equatable { case none, restart, streaming, guarded }
+
+    /// Whether to restart the process to drop orphans the window server keeps.
+    /// Never while streaming; at most once per `minInterval` seconds.
+    static func orphanAction(orphans: Int, sessions: Int, lastRestart: Date?, now: Date,
+                             minInterval: TimeInterval = 600) -> OrphanAction {
+        if orphans == 0 { return .none }
+        if sessions > 0 { return .streaming }
+        // A future timestamp (clock stepped back) counts as expired.
+        if let last = lastRestart, (0..<minInterval).contains(now.timeIntervalSince(last)) { return .guarded }
+        return .restart
+    }
 }
 
 /// Curtain mode: while at least one remote session is streaming and the
@@ -90,7 +116,10 @@ final class Curtain {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in Curtain.shared.closeStrays() }
+            Task { @MainActor in
+                Curtain.shared.closeStrays()
+                Curtain.shared.scheduleOrphanCheck()
+            }
         }
     }
 
@@ -173,7 +202,7 @@ final class Curtain {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
         }
-        defer { closeStrays() }
+        defer { closeStrays(); scheduleOrphanCheck() }
         guard !windows.isEmpty else { return }
         for w in windows { w.orderOut(nil); w.close() }
         windows = []
@@ -191,6 +220,71 @@ final class Curtain {
         guard !strays.isEmpty else { return }
         for w in strays { w.orderOut(nil); w.close() }
         clog("curtain: closed \(strays.count) stray window(s)")
+    }
+
+    private var orphanTask: Task<Void, Never>?
+    private static let restartKey = "curtainOrphanRestartAt"
+
+    /// Set when the quit must exit non-zero so launchd's KeepAlive restarts us.
+    static var exitNonZeroOnTerminate = false
+
+    /// Re-checks the window server at +2 s and +8 s (a reconfiguration can take
+    /// seconds), then every 30 s while the 10-minute guard holds a restart back;
+    /// a new call replaces the pending checks.
+    func scheduleOrphanCheck() {
+        orphanTask?.cancel()
+        orphanTask = Task { @MainActor in
+            var i = 0
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64([2.0, 6.0, 30.0][min(i, 2)] * 1e9))
+                if Task.isCancelled { return }
+                let remain = checkOrphans(final: i >= 1)
+                if i >= 1 && !remain { return }
+                i += 1
+            }
+        }
+    }
+
+    private func orphans() -> [Int] {
+        let info = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return CurtainPolicy.orphanNumbers(info, pid: ProcessInfo.processInfo.processIdentifier,
+                                           curtainLevel: Self.level.rawValue,
+                                           current: Set(windows.map { $0.windowNumber }))
+    }
+
+    /// True while orphans are still on screen.
+    private func checkOrphans(final: Bool) -> Bool {
+        let found = orphans()
+        guard !found.isEmpty else { return false }
+        var closed = 0
+        for n in found {
+            if let w = NSApp.window(withWindowNumber: n) { w.orderOut(nil); w.close(); closed += 1 }
+        }
+        let left = orphans().count
+        clog("curtain: \(found.count) orphan window(s) on screen, closed \(closed) via AppKit, \(left) left")
+        guard final else { return left > 0 }
+        let defaults = UserDefaults.standard
+        let last = defaults.object(forKey: Self.restartKey) as? Double
+        switch CurtainPolicy.orphanAction(orphans: left, sessions: CurtainShared.shared.sessions,
+                                          lastRestart: last.map { Date(timeIntervalSince1970: $0) }, now: Date()) {
+        case .none: break
+        case .streaming:
+            clog("curtain: \(left) orphan window(s) on screen; a session is streaming, not restarting")
+            return false // the lower() at session end checks again
+        case .guarded: clog("curtain: \(left) orphan window(s) on screen; restart blocked (one per 10 minutes)")
+        case .restart:
+            clog("curtain: \(left) orphan window(s) on screen; restarting")
+            defaults.set(Date().timeIntervalSince1970, forKey: Self.restartKey)
+            defaults.synchronize()
+            // launchd puts its job label here; only then does exiting non-zero bring us back.
+            if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == SafeUpdate.agentLabel {
+                Self.exitNonZeroOnTerminate = true
+                NSApp.terminate(nil) // restores the collapse first, then exits 1
+            } else {
+                SelfRelaunchGuard.performRelaunch(reason: "curtain orphan window(s) on screen")
+            }
+        }
+        return left > 0
     }
 
     /// Same number of screens: move the windows that are there, so their

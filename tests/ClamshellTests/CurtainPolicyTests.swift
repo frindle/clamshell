@@ -32,4 +32,24 @@ final class CurtainPolicyTests: XCTestCase {
         let down = CurtainPolicy.strays(all, level: { $0.1 }, number: { $0.0 }, curtainLevel: 9, current: [])
         XCTAssertEqual(down.map { $0.0 }, [1, 2, 3])
     }
+
+    func testOrphanNumbersAreOwnCurtainLevelWindowsNotCurrent() {
+        func w(_ pid: Int, _ layer: Int, _ n: Int) -> [String: Any] {
+            [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowLayer as String: NSNumber(value: layer),
+             kCGWindowNumber as String: NSNumber(value: n)]
+        }
+        let info = [w(5, 9, 1), w(5, 9, 2), w(6, 9, 3), w(5, 0, 4), ["junk": 1]]
+        XCTAssertEqual(CurtainPolicy.orphanNumbers(info, pid: 5, curtainLevel: 9, current: [1]), [2])
+        XCTAssertEqual(CurtainPolicy.orphanNumbers(info, pid: 5, curtainLevel: 9, current: []), [1, 2])
+    }
+
+    func testOrphanActionRestartsOnlyIdleAndNotTooOften() {
+        let now = Date()
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 0, sessions: 0, lastRestart: nil, now: now), .none)
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 1, sessions: 1, lastRestart: nil, now: now), .streaming)
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 1, sessions: 0, lastRestart: nil, now: now), .restart)
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 1, sessions: 0, lastRestart: now.addingTimeInterval(-60), now: now), .guarded)
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 1, sessions: 0, lastRestart: now.addingTimeInterval(-601), now: now), .restart)
+        XCTAssertEqual(CurtainPolicy.orphanAction(orphans: 1, sessions: 0, lastRestart: now.addingTimeInterval(60), now: now), .restart)
+    }
 }
