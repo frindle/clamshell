@@ -40,11 +40,21 @@ final class InputInjector {
         return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
     }
 
+    /// A whole-display injector's target; `remap` moves it.
+    private final class Target { var display: CGDirectDisplayID; init(_ d: CGDirectDisplayID) { display = d } }
+    private var target: Target?
+
     init(displayID: CGDirectDisplayID) {
         queue = Self.makeQueue()
-        core = Self.makeCore({ CGDisplayBounds(displayID) }, queue: queue) // global desktop coords, points
+        let target = Target(displayID)
+        self.target = target
+        core = Self.makeCore({ CGDisplayBounds(target.display) }, queue: queue) // global desktop coords, points
         Self.warnIfNoAccessibilityPermission()
     }
+
+    /// Map into another display from now on. Held keys and buttons stay held: a peripheral
+    /// session counts them as down and would never press them again after a release.
+    func remap(to displayID: CGDirectDisplayID) { target?.display = displayID }
 
     /// Window Handoff: map into the *window's* current global frame instead
     /// of a display's. Looked up live (not cached at connect time) because

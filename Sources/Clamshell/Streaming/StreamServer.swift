@@ -970,8 +970,7 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
                 self.queue.async {
                     guard self.connection === sessionConn, self.stream === stream else { return }
                     self.resizing = false
-                    self.injector?.releaseAll() // like teardown: nothing stays held on the old mapping
-                    self.injector = InputInjector(displayID: master)
+                    self.injector?.remap(to: master)
                     self.cursorTimer?.cancel()
                     self.lastSentCursor = nil
                     self.startCursorReporting(displayID: master)
