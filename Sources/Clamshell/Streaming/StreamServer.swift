@@ -576,6 +576,9 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     /// One setup at a time, in the order they came; the device list and the
     /// Keychain stay off the stream queue.
     private static let phoneApprovalQueue = DispatchQueue(label: "clamshell.phone-approval-setup")
+    /// Where a setup goes. Replaced by the auth gate selftest.
+    var phoneApprovalDefaults = UserDefaults.standard
+    var phoneApprovalSecrets: SecretStore = KeychainSecretStore()
 
     /// The Pushover keys, web address and switch from a client
     /// (PHONE_APPROVAL_SETUP). Only from a device that may approve others; the
@@ -584,19 +587,25 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard let link = liveLink else { return }
         let serving = servesPhoneApprovalSetup, phase = link.phase, device = link.device, store = auth.store
         let who = device.map { "\($0.fingerprint) (\(DeviceTrustStore.storedName($0.name)))" } ?? "a connection in the clear"
+        let defaults = phoneApprovalDefaults, secrets = phoneApprovalSecrets
         Self.phoneApprovalQueue.async { [weak self] in
+            let result: PhoneApprovalSetup.Outcome
             switch PhoneApprovalSetup.accept(payload, serving: serving, phase: phase, capabilities: device?.capabilities,
                                              trusted: { device.map { store.isTrustedNow($0.id) } ?? false }) {
             case .failure(let problem):
                 clog("DEVICES: ignored a phone approval setup from \(who): \(problem)")
+                guard problem.isAnswered else { return }
+                result = .refused
             case .success(let change):
-                if PhoneApprovalSetup.apply(change) {
+                if PhoneApprovalSetup.apply(change, defaults: defaults, secrets: secrets) {
                     clog("DEVICES: phone approval set up from \(who): \(change)")
+                    result = .saved
                 } else {
                     clog("DEVICES: phone approval setup from \(who) could not be saved to the Keychain")
+                    result = .notSaved
                 }
-                self?.sendPhoneApprovalStatus(to: link)
             }
+            self?.sendPhoneApprovalStatus(to: link, result: result)
         }
     }
 
@@ -614,8 +623,8 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 
     /// Off the stream queue (it asks the Keychain whether the items are there).
-    private func sendPhoneApprovalStatus(to link: StreamLink) {
-        let status = PhoneApprovalSetup.status()
+    private func sendPhoneApprovalStatus(to link: StreamLink, result: PhoneApprovalSetup.Outcome? = nil) {
+        let status = PhoneApprovalSetup.status(result: result, defaults: phoneApprovalDefaults, secrets: phoneApprovalSecrets)
         queue.async { [weak self] in
             guard let self, self.liveLink === link else { return }
             self.send(StreamMessage.frame(type: .phoneApprovalStatus, payload: status))

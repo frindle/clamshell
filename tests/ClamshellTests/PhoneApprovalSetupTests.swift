@@ -405,6 +405,24 @@ final class PhoneApprovalSetupTests: XCTestCase {
                        #"{"appTokenSaved":false,"baseURL":"","enabled":false,"userKeySaved":false}"#)
     }
 
+    /// A key that is there does not say the new one was stored, so the answer to a setup does.
+    func testTheAnswerToASetupSaysWhatBecameOfIt() {
+        let secrets = FakeStore()
+        secrets.items = ["clamshell-phone-approval/pushover-app-token": appToken,
+                         "clamshell-phone-approval/pushover-user-key": userKey]
+        for (result, text) in [(PhoneApprovalSetup.Outcome.saved, "saved"), (.notSaved, "notSaved"), (.refused, "refused")] {
+            let status = PhoneApprovalSetup.status(result: result, defaults: defaults(), secrets: secrets)
+            XCTAssertEqual(String(decoding: status, as: UTF8.self),
+                           #"{"appTokenSaved":true,"baseURL":"","enabled":false,"result":"\#(text)","userKeySaved":true}"#)
+        }
+        for problem in [PhoneApprovalSetup.Problem.notServed, .notEncrypted, .notOffered, .notTrusted] {
+            XCTAssertFalse(problem.isAnswered, "\(problem)")
+        }
+        for problem in [PhoneApprovalSetup.Problem.tooLarge, .malformed, .badAppToken, .badUserKey, .badAddress] {
+            XCTAssertTrue(problem.isAnswered, "\(problem)")
+        }
+    }
+
     func testNothingPrintsTheKeys() {
         let change = Change(appToken: appToken, userKey: userKey, baseURL: address, enable: true)
         let result: Result<Change, PhoneApprovalSetup.Problem> = .success(change)

@@ -162,6 +162,14 @@ enum PhoneApprovalSetup {
             case .badAddress: return "The web address must be https://host or https://host:port, with nothing after it."
             }
         }
+
+        /// Whether the sender may set this up at all, so that it is told of the refusal.
+        var isAnswered: Bool {
+            switch self {
+            case .notServed, .notEncrypted, .notOffered, .notTrusted: return false
+            case .tooLarge, .malformed, .badAppToken, .badUserKey, .badAddress: return true
+            }
+        }
     }
 
     /// Checks what was typed. A field that is empty after trimming keeps what is stored.
@@ -235,17 +243,22 @@ enum PhoneApprovalSetup {
         return true
     }
 
+    /// What became of a setup. `notSaved` may have saved one of the two keys.
+    enum Outcome: String { case saved, notSaved, refused }
+
     /// PHONE_APPROVAL_STATUS: UTF-8 JSON
-    /// `{"appTokenSaved":bool,"baseURL":string,"enabled":bool,"userKeySaved":bool}`.
+    /// `{"appTokenSaved":bool,"baseURL":string,"enabled":bool,"userKeySaved":bool}`,
+    /// and `"result"` when it answers a setup.
     /// Whether each secret is there, never what it is.
-    static func status(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretStore()) -> Data {
+    static func status(result: Outcome? = nil, defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretStore()) -> Data {
         let service = PhoneApprovalConfig.service(defaults)
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "enabled": PhoneApprovalConfig.isEnabled(defaults),
             "appTokenSaved": secrets.has(service: service, account: PhoneApprovalConfig.appTokenAccount),
             "userKeySaved": secrets.has(service: service, account: PhoneApprovalConfig.userKeyAccount),
             "baseURL": PhoneApprovalConfig.origin(defaults.string(forKey: PhoneApprovalConfig.baseURLKey) ?? "") ?? "",
         ]
+        object["result"] = result?.rawValue
         return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
     }
 }

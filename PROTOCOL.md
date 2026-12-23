@@ -761,15 +761,18 @@ on the Mac host's primary listener (not the login-window agent, not another
 display's listener), only inside SECURE, only from a device that set bit 10,
 and only from a device that is trusted when the message is read. Choosing the
 user key chooses where approval links go, so it takes what approving a device
-takes. Anything else — and a malformed or oversize message, a bad key or a bad
-address — changes nothing, and the host logs that it ignored a setup and why,
-never a value. A change is logged as one line naming the device and which
-settings it set, never a value.
+takes. Anything else changes nothing and gets no answer. A malformed or oversize
+message, a bad key or a bad address changes nothing either, and the sender is
+told. The host logs that it ignored a setup and why, never a value. A change is
+logged as one line naming the device and which settings it set, never a value.
 
 PHONE_APPROVAL_STATUS (host → client) is UTF-8 JSON
 `{"appTokenSaved":bool,"baseURL":"https://host[:port]" or "","enabled":bool,"userKeySaved":bool}`:
 whether each key is saved, never a key. The host sends it after HOST_INFO to a
-device that may set things up, and after each setup it took.
+device that may set things up, and as the answer to a setup from one, then with
+`"result"`: `"saved"`, `"notSaved"` (the Keychain did not take a key; the other
+one may have been saved, the address and switch were not) or `"refused"` (bad
+content, nothing changed). Without `"saved"` the client must not report success.
 
 The command line still works instead of the screens:
 
