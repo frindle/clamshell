@@ -64,7 +64,11 @@ final class CollapseCoordinator {
     var presetB: DisplayPreset = .hd1080
 
     var onStateChange: ((State) -> Void)?
-    
+
+    /// Display A keeps the wrong shape for this preset (single-display mode
+    /// only, once collapsed). The owner restores and collapses again.
+    var onWrongShape: ((DisplayPreset) -> Void)?
+
     /// Called when collapse() fails after a full attempt (not during cooldown).
     /// The String is a human-readable failure message.
     var onCollapseFailed: ((String) -> Void)?
@@ -82,6 +86,10 @@ final class CollapseCoordinator {
             guard let self, slot == .a, self.state != .idle else { return }
             clog("virtual display A died — restoring")
             self.restore()
+        }
+        virtualDisplay.onWrongShape = { [weak self] preset in
+            guard let self, self.state == .collapsed, !self.dualMode else { return }
+            self.onWrongShape?(preset)
         }
         startDisplayReconfigWatch()
     }

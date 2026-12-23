@@ -149,7 +149,10 @@ resizes the virtual display, then the host rebuilds only its encoder, updates
 the capture size and sends a fresh HELLO_ACK with the new width and height
 followed by a keyframe. The client rebuilds its decoder and canvas from that
 HELLO_ACK. If the resize cannot be done in place the host closes the
-connection and the client reconnects, as before 0.9.22.
+connection and the client reconnects, as before 0.9.22. macOS sometimes runs a
+resized display at its own 1600x1200 instead of the requested shape; the host
+then selects the right mode, and if the display is still the wrong shape after
+six seconds it destroys and creates the display once more for that size.
 
 Only the **primary** connection's report is honored. The host forwards it to
 the Clamshell menu bar app (same distributed-notification channel as the

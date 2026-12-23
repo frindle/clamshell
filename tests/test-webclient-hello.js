@@ -160,6 +160,30 @@ test('attachResizeReporter registers the returned handler for resize', () => {
   assert.strictEqual(calls[0][1], h);
 });
 
+test('attachResizeReporter also reports when the device pixel ratio changes, and keeps watching', () => {
+  const sent = [];
+  const queries = [];
+  const win = { innerWidth: 1000, innerHeight: 700, devicePixelRatio: 1,
+    addEventListener() {},
+    matchMedia(q) {
+      const mq = { q, fire: null, addEventListener(type, fn, opts) { assert.strictEqual(type, 'change'); assert.ok(opts && opts.once); mq.fire = fn; } };
+      queries.push(mq);
+      return mq;
+    } };
+  let fn = null;
+  const timers = { setTimeout: (f) => { fn = f; return 1; }, clearTimeout: () => {} };
+  H.attachResizeReporter(win, (p) => sent.push(p), 250, timers);
+  assert.strictEqual(queries.length, 1);
+  assert.strictEqual(queries[0].q, '(resolution: 1dppx)');
+  win.devicePixelRatio = 2; // dragged to a monitor with another scale; css size unchanged
+  queries[0].fire();
+  fn();
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(new DataView(sent[0].buffer, sent[0].byteOffset).getUint32(0, false), 2000, 'width is css size x the new ratio');
+  assert.strictEqual(queries.length, 2, 'watches the new ratio');
+  assert.strictEqual(queries[1].q, '(resolution: 2dppx)');
+});
+
 // ── Monitor-size preference, 1x flag, codec choice ─────────────────────
 const dv32 = (b, o) => new DataView(b.buffer, b.byteOffset).getUint32(o, false);
 
