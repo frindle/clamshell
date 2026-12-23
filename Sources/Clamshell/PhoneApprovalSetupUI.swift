@@ -75,7 +75,7 @@ final class PhoneApprovalSetupWindowController: NSWindowController {
 
     /// Whether each key is saved (asked without reading it) and the switch.
     private func showState() {
-        let keychain = KeychainSecretReader(), service = PhoneApprovalConfig.service()
+        let keychain = KeychainSecretStore(), service = PhoneApprovalConfig.service()
         func saved(_ account: String) -> String { keychain.has(service: service, account: account) ? "saved" : "not set" }
         appTokenLabel.stringValue = "Application token: \(saved(PhoneApprovalConfig.appTokenAccount))"
         userKeyLabel.stringValue = "User key: \(saved(PhoneApprovalConfig.userKeyAccount))"

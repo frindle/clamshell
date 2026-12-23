@@ -745,9 +745,13 @@ Setting it up. Two screens set the same things, and neither shows a stored key:
 
 Both check that a key is 30 letters and digits (A–Z, a–z, 0–9) and that the
 address is `https://host` or `https://host:port` with no path, query, fragment
-or user name. A key goes to its Keychain item (updated, or added when there is
-none, with the class, service and account above) and the address and switch to
-the settings.
+or user name. A key goes to its Keychain item (class, service and account as
+above; an item that is there is replaced) and the address and switch to the
+settings. macOS lets only the build that made an item read its password without
+asking, and every update is another build. So the key is not in the password,
+which stays empty, but in the item's generic attribute, encrypted (AES-GCM)
+under a key derived from the host's integrity key, which updates carry over.
+After "Reset Key…" the two keys have to be entered again.
 
 PHONE_APPROVAL_SETUP (client → host) is UTF-8 JSON, at most 1024 bytes:
 `{"v":1,"appToken":"…","userKey":"…","baseURL":"https://host[:port]","enable":true}`.
@@ -771,8 +775,9 @@ The command line still works instead of the screens:
 
   `security add-generic-password -s clamshell-phone-approval -a pushover-app-token -w`
 
-and the same with `-a pushover-user-key`. For an item made that way, macOS may
-ask once on the Mac before Clamshell can read or update it.
+and the same with `-a pushover-user-key`. macOS may ask on the Mac before
+Clamshell can read an item made that way, and ask again after an update; saving
+the key on one of the screens ends that.
 
 The token is 32 bytes from `SecRandomCopyBytes` (64 hex digits), bound to one
 device id, good for one decision and for 10 minutes, and void as soon as that

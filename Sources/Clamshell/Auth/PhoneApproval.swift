@@ -409,34 +409,6 @@ extension SecretReader {
     func has(service: String, account: String) -> Bool { secret(service: service, account: account) != nil }
 }
 
-struct KeychainSecretReader: SecretReader {
-    /// The item both this reader and `KeychainSecretStore` use: class, service, account.
-    static func item(service: String, account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
-    }
-
-    /// Attributes only: the secret is not read, so this never asks for access to it.
-    func has(service: String, account: String) -> Bool {
-        var query = Self.item(service: service, account: account)
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess
-    }
-
-    func secret(service: String, account: String) -> String? {
-        var query = Self.item(service: service, account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
-              let text = String(data: data, encoding: .utf8) else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
 /// Phone approval is off unless it is switched on and fully set up. The two
 /// secrets are read from the Keychain when a push is sent and are never
 /// stored in the preferences, the log or the diagnostics.
@@ -455,7 +427,7 @@ struct PhoneApprovalConfig {
     static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: enabledKey) }
 
     /// nil unless the base URL is a plain https origin and both secrets exist.
-    static func load(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretReader()) -> PhoneApprovalConfig? {
+    static func load(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretStore()) -> PhoneApprovalConfig? {
         guard isEnabled(defaults), let base = origin(defaults.string(forKey: baseURLKey) ?? "") else { return nil }
         let service = Self.service(defaults)
         guard let app = secrets.secret(service: service, account: appTokenAccount),

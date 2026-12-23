@@ -4,9 +4,10 @@ import Security
 @testable import Clamshell
 
 /// Setting up phone approval (PROTOCOL.md "Approval from a phone"): what is
-/// accepted, who may send PHONE_APPROVAL_SETUP, the Keychain update-or-add,
-/// and that the status never carries a secret. No real keychain: the
-/// Keychain calls and the store are fakes. The keys are made up.
+/// accepted, who may send PHONE_APPROVAL_SETUP, how the Keychain items are
+/// kept, and that the status never carries a secret. The Keychain calls and
+/// the store are fakes, except in one test that runs on CI only. The keys are
+/// made up.
 final class PhoneApprovalSetupTests: XCTestCase {
     private typealias Change = PhoneApprovalSetup.Change
     private let appToken = "FakeAppToken" + String(repeating: "0", count: 18)
@@ -171,54 +172,147 @@ final class PhoneApprovalSetupTests: XCTestCase {
 
     // MARK: Keychain
 
+    /// A keychain in memory that counts the reads macOS may ask about.
     private final class FakeCalls: KeychainCalls {
-        var updateStatus: OSStatus = errSecSuccess
+        var items: [String: [String: Any]] = [:]
+        var deleteStatus: OSStatus = errSecSuccess
         var addStatus: OSStatus = errSecSuccess
-        var updates: [(query: [String: Any], changes: [String: Any])] = []
-        var adds: [[String: Any]] = []
-        func update(_ query: [String: Any], _ changes: [String: Any]) -> OSStatus {
-            updates.append((query: query, changes: changes)); return updateStatus
+        var passwordReads = 0
+
+        private func name(_ query: [String: Any]) -> String {
+            XCTAssertEqual(query[kSecClass as String] as? String, kSecClassGenericPassword as String)
+            return "\(query[kSecAttrService as String] ?? "")/\(query[kSecAttrAccount as String] ?? "")"
         }
-        func add(_ item: [String: Any]) -> OSStatus { adds.append(item); return addStatus }
+        func copy(_ query: [String: Any]) -> Any? {
+            guard let item = items[name(query)] else { return nil }
+            if query[kSecReturnData as String] != nil {
+                passwordReads += 1
+                return item[kSecValueData as String]
+            }
+            return item.filter { $0.key != kSecValueData as String }
+        }
+        func add(_ item: [String: Any]) -> OSStatus {
+            guard addStatus == errSecSuccess else { return addStatus }
+            guard items[name(item)] == nil else { return errSecDuplicateItem }
+            items[name(item)] = item
+            return errSecSuccess
+        }
+        func delete(_ query: [String: Any]) -> OSStatus {
+            guard deleteStatus == errSecSuccess else { return deleteStatus }
+            return items.removeValue(forKey: name(query)) == nil ? errSecItemNotFound : errSecSuccess
+        }
     }
 
-    /// The item the reader looks up: generic password, service, account.
-    private func assertIsTheItem(_ query: [String: Any], service: String, account: String,
-                                 file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(query[kSecClass as String] as? String, kSecClassGenericPassword as String, file: file, line: line)
-        XCTAssertEqual(query[kSecAttrService as String] as? String, service, file: file, line: line)
-        XCTAssertEqual(query[kSecAttrAccount as String] as? String, account, file: file, line: line)
-        let reader = KeychainSecretReader.item(service: service, account: account)
-        XCTAssertEqual(Set(query.keys.filter { $0 != kSecValueData as String }), Set(reader.keys), file: file, line: line)
+    private let integrityKey = SymmetricKey(size: .bits256)
+    private let account = "pushover-app-token"
+
+    private func keychain(_ calls: KeychainCalls, key: SymmetricKey?) -> KeychainSecretStore {
+        KeychainSecretStore(calls: calls, integrityKey: { _ in key })
     }
 
-    func testSaveUpdatesTheItemTheReaderReads() {
+    /// An item made with `security add-generic-password`.
+    private func made(outside secret: String) -> [String: Any] {
+        KeychainSecretStore.item(service: "svc", account: account)
+            .merging([kSecValueData as String: Data((secret + "\n").utf8)]) { $1 }
+    }
+
+    /// After an update another build reads the item, and macOS would ask about its password.
+    func testASavedKeyIsReadWithoutThePasswordMacOSAsksAbout() {
         let calls = FakeCalls()
-        XCTAssertTrue(KeychainSecretStore(calls: calls).save(appToken, service: "svc", account: "pushover-app-token"))
-        XCTAssertEqual(calls.updates.count, 1)
-        XCTAssertTrue(calls.adds.isEmpty)
-        assertIsTheItem(calls.updates[0].query, service: "svc", account: "pushover-app-token")
-        XCTAssertNil(calls.updates[0].query[kSecValueData as String], "the lookup carries no secret")
-        XCTAssertEqual(calls.updates[0].changes as NSDictionary, [kSecValueData as String: Data(appToken.utf8)] as NSDictionary)
+        XCTAssertTrue(keychain(calls, key: integrityKey).save(appToken, service: "svc", account: account))
+        let updated = keychain(calls, key: integrityKey)
+        XCTAssertTrue(updated.has(service: "svc", account: account))
+        XCTAssertEqual(updated.secret(service: "svc", account: account), appToken)
+        XCTAssertEqual(calls.passwordReads, 0)
+        XCTAssertFalse(updated.has(service: "svc", account: "pushover-user-key"))
+        XCTAssertNil(updated.secret(service: "svc", account: "pushover-user-key"))
     }
 
-    func testSaveAddsTheItemWhenThereIsNone() {
+    /// Any program may read what is not the password.
+    func testASavedKeyIsNowhereInTheItemInTheClear() throws {
         let calls = FakeCalls()
-        calls.updateStatus = errSecItemNotFound
-        XCTAssertTrue(KeychainSecretStore(calls: calls).save(userKey, service: "svc", account: "pushover-user-key"))
-        XCTAssertEqual(calls.adds.count, 1)
-        assertIsTheItem(calls.adds[0], service: "svc", account: "pushover-user-key")
-        XCTAssertEqual(calls.adds[0][kSecValueData as String] as? Data, Data(userKey.utf8))
-
-        calls.addStatus = errSecDuplicateItem
-        XCTAssertFalse(KeychainSecretStore(calls: calls).save(userKey, service: "svc", account: "pushover-user-key"))
+        XCTAssertTrue(keychain(calls, key: integrityKey).save(appToken, service: "svc", account: account))
+        let item = try XCTUnwrap(calls.items["svc/\(account)"])
+        for (name, value) in item {
+            let bytes = value as? Data ?? Data("\(value)".utf8)
+            XCTAssertNil(bytes.range(of: Data(appToken.utf8)), name)
+        }
+        XCTAssertEqual(item[kSecValueData as String] as? Data, Data())
     }
 
-    func testSaveFailsWithoutAddingWhenTheUpdateIsRefused() {
+    func testASavedKeyOpensOnlyWithThisHostsKeyAndInItsOwnItem() {
         let calls = FakeCalls()
-        calls.updateStatus = errSecAuthFailed
-        XCTAssertFalse(KeychainSecretStore(calls: calls).save(appToken, service: "svc", account: "pushover-app-token"))
-        XCTAssertTrue(calls.adds.isEmpty)
+        XCTAssertTrue(keychain(calls, key: integrityKey).save(appToken, service: "svc", account: account))
+        // The integrity key was reset, or cannot be read: not saved, rather than a push that fails.
+        for key in [SymmetricKey(size: .bits256), nil] {
+            XCTAssertFalse(keychain(calls, key: key).has(service: "svc", account: account))
+            XCTAssertNil(keychain(calls, key: key).secret(service: "svc", account: account))
+        }
+        calls.items["svc/pushover-user-key"] = calls.items["svc/\(account)"]
+        XCTAssertNil(keychain(calls, key: integrityKey).secret(service: "svc", account: "pushover-user-key"))
+    }
+
+    func testAnItemMadeOnTheCommandLineIsReadAndThenReplaced() {
+        let calls = FakeCalls()
+        calls.items["svc/\(account)"] = made(outside: appToken)
+        let secrets = keychain(calls, key: integrityKey)
+        XCTAssertTrue(secrets.has(service: "svc", account: account))
+        XCTAssertEqual(calls.passwordReads, 0, "whether it is there is asked without reading it")
+        XCTAssertEqual(secrets.secret(service: "svc", account: account), appToken)
+        XCTAssertEqual(calls.passwordReads, 1)
+        XCTAssertTrue(secrets.save(userKey, service: "svc", account: account))
+        XCTAssertEqual(secrets.secret(service: "svc", account: account), userKey)
+        XCTAssertEqual(calls.passwordReads, 1)
+        XCTAssertEqual(calls.items.count, 1)
+    }
+
+    func testASaveThatFailsSaysSo() {
+        let calls = FakeCalls()
+        calls.items["svc/\(account)"] = made(outside: appToken)
+        XCTAssertFalse(keychain(calls, key: nil).save(userKey, service: "svc", account: account))
+        calls.deleteStatus = errSecInteractionNotAllowed
+        XCTAssertFalse(keychain(calls, key: integrityKey).save(userKey, service: "svc", account: account))
+        XCTAssertEqual(keychain(calls, key: integrityKey).secret(service: "svc", account: account), appToken,
+                       "what was there stays")
+        calls.deleteStatus = errSecSuccess
+        calls.addStatus = errSecInteractionNotAllowed
+        XCTAssertFalse(keychain(calls, key: integrityKey).save(userKey, service: "svc", account: account))
+    }
+
+    /// The real login keychain, on CI only. `security` is another program, as
+    /// an updated Clamshell is to macOS: its item is replaced and what is saved
+    /// can be read by it, with nobody there to answer a dialog.
+    func testARealItemIsReplacedAndReadByAnotherProgramWithoutAsking() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CI"] == "true", "uses the login keychain; CI only")
+        let service = "clamshell-tests-\(UUID().uuidString)"
+        func security(_ command: String, _ more: [String] = []) throws -> (status: Int32, output: String) {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+            process.arguments = [command, "-s", service, "-a", account] + more
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if process.isRunning { process.terminate() } }
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: output, as: UTF8.self))
+        }
+        defer { _ = try? security("delete-generic-password") }
+        XCTAssertEqual(try security("add-generic-password", ["-w", appToken]).status, 0)
+
+        let secrets = keychain(SystemKeychainCalls(), key: integrityKey)
+        XCTAssertTrue(secrets.has(service: service, account: account))
+        for value in [userKey, appToken] { // over the other program's item, then over our own
+            XCTAssertTrue(secrets.save(value, service: service, account: account))
+            XCTAssertEqual(secrets.secret(service: service, account: account), value)
+        }
+        let seen = try security("find-generic-password")
+        XCTAssertEqual(seen.status, 0)
+        XCTAssertNotNil(seen.output.range(of: #""gena"<blob>=0x[0-9A-F]{80}"#, options: .regularExpression),
+                        "another program can read the encrypted attribute")
+        XCTAssertFalse(seen.output.contains(appToken))
+        XCTAssertEqual(try security("delete-generic-password").status, 0)
+        XCTAssertFalse(secrets.has(service: service, account: account))
     }
 
     // MARK: applying a change

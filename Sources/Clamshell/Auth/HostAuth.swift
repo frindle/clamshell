@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SystemConfiguration
 
@@ -195,6 +196,13 @@ final class HostAuth {
     /// True when the integrity key exists but cannot be read, so no device can
     /// be approved and approval cannot be turned off until the user acts.
     var integrityKeyUnavailable: Bool { integrity?.isUnavailable ?? false }
+
+    /// The integrity key, for what else has to outlive an update (`KeychainSecretStore`).
+    func integrityKey(forWrite: Bool) -> SymmetricKey? {
+        if forWrite { return integrity?.keyForWrite() }
+        guard case .key(let key)? = integrity?.lookup() else { return nil }
+        return key
+    }
 
     /// User-started: tries the key again, letting the system ask for a password.
     @discardableResult

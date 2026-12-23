@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -9,41 +10,112 @@ import Security
 // The two secrets go to the Keychain and nowhere else: not the preferences, the
 // log, the diagnostics or an error message. Nothing here prints them.
 
-/// Where the secrets are written: the same items `KeychainSecretReader` reads.
 protocol SecretStore: SecretReader {
     func save(_ value: String, service: String, account: String) -> Bool
 }
 
-/// The two Keychain calls a save makes, so tests never touch a real keychain.
+/// The Keychain calls made here, so most tests never touch a real keychain.
 protocol KeychainCalls {
-    func update(_ query: [String: Any], _ changes: [String: Any]) -> OSStatus
+    /// What was found, or nil.
+    func copy(_ query: [String: Any]) -> Any?
     func add(_ item: [String: Any]) -> OSStatus
+    func delete(_ query: [String: Any]) -> OSStatus
 }
 
 struct SystemKeychainCalls: KeychainCalls {
-    func update(_ query: [String: Any], _ changes: [String: Any]) -> OSStatus {
-        SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+    func copy(_ query: [String: Any]) -> Any? {
+        var out: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess ? out : nil
     }
     func add(_ item: [String: Any]) -> OSStatus { SecItemAdd(item as CFDictionary, nil) }
+    func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
 }
 
-/// Updates the item, or adds it when there is none. An item Clamshell adds
-/// lets Clamshell read it, so sending a push asks nothing.
+/// The two Keychain items. macOS lets only the build that made an item read
+/// its password without asking, and every update is another build. So a secret
+/// saved here is not in the password: it is in the item's generic attribute,
+/// which any build may read, encrypted under the integrity key, which updates
+/// already carry over (`TrustBridge`). An item made with
+/// `security add-generic-password` has it in the password; that read may ask.
 struct KeychainSecretStore: SecretStore {
     var calls: KeychainCalls = SystemKeychainCalls()
-    var reader: SecretReader = KeychainSecretReader()
+    /// The integrity key; `true` when it is for a save, which may make a missing one.
+    var integrityKey: (Bool) -> SymmetricKey? = { HostAuth.shared.integrityKey(forWrite: $0) }
+    /// Neither saving nor asking what is there may wait on a dialog.
+    let bounded = BoundedRead()
 
-    func secret(service: String, account: String) -> String? { reader.secret(service: service, account: account) }
-    func has(service: String, account: String) -> Bool { reader.has(service: service, account: account) }
-
-    func save(_ value: String, service: String, account: String) -> Bool {
-        let item = KeychainSecretReader.item(service: service, account: account)
-        let data: [String: Any] = [kSecValueData as String: Data(value.utf8)]
-        var status = calls.update(item, data)
-        if status == errSecItemNotFound { status = calls.add(item.merging(data) { $1 }) }
-        if status != errSecSuccess { clog("PHONE: the Keychain item \(account) was not saved (OSStatus \(status))") }
-        return status == errSecSuccess
+    static func item(service: String, account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
     }
+
+    /// A saved secret counts only while this host can still decrypt it.
+    func has(service: String, account: String) -> Bool {
+        guard let box = sealed(service: service, account: account) else { return false }
+        return box.isEmpty || open(box, service: service, account: account) != nil
+    }
+
+    func secret(service: String, account: String) -> String? {
+        guard let box = sealed(service: service, account: account) else { return nil }
+        if !box.isEmpty { return open(box, service: service, account: account) }
+        var query = Self.item(service: service, account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        guard let data = calls.copy(query) as? Data, let text = String(data: data, encoding: .utf8) else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Replaces the item, whoever made it. Changing it in place would need the
+    /// access that only the build that made it has.
+    func save(_ value: String, service: String, account: String) -> Bool {
+        guard let key = integrityKey(true), let box = try? AES.GCM.seal(
+            Data(value.utf8), using: Self.key(key), authenticating: Self.label(service, account)).combined else {
+            clog("PHONE: the Keychain item \(account) was not saved (the device protection key cannot be used)")
+            return false
+        }
+        let item = Self.item(service: service, account: account)
+        do {
+            _ = try bounded.run(timeout: KeychainIntegrityKeyStore.quietReadTimeout) { [calls] in
+                let removed = calls.delete(item)
+                guard removed == errSecSuccess || removed == errSecItemNotFound else { throw KeychainStatusError(status: removed) }
+                let added = calls.add(item.merging([kSecAttrGeneric as String: box, kSecValueData as String: Data()]) { $1 })
+                guard added == errSecSuccess else { throw KeychainStatusError(status: added) }
+                return nil
+            }
+            return true
+        } catch {
+            clog("PHONE: the Keychain item \(account) was not saved (\(error))")
+            return false
+        }
+    }
+
+    /// The encrypted secret, empty for an item that has it in the password,
+    /// nil for no item. Attributes only, which macOS never asks about.
+    private func sealed(service: String, account: String) -> Data? {
+        var query = Self.item(service: service, account: account)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        return try? bounded.run(timeout: KeychainIntegrityKeyStore.quietReadTimeout) { [calls, query] in
+            guard let found = calls.copy(query) as? [String: Any] else { return nil }
+            return found[kSecAttrGeneric as String] as? Data ?? Data()
+        }
+    }
+
+    private func open(_ box: Data, service: String, account: String) -> String? {
+        guard let key = integrityKey(false), let sealed = try? AES.GCM.SealedBox(combined: box),
+              let data = try? AES.GCM.open(sealed, using: Self.key(key), authenticating: Self.label(service, account))
+        else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Not the integrity key itself, which signs the device list.
+    private static func key(_ integrityKey: SymmetricKey) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: integrityKey, info: Data("clamshell.phone-approval.v1".utf8), outputByteCount: 32)
+    }
+
+    /// Ties a secret to its item, so one cannot be passed off as the other.
+    private static func label(_ service: String, _ account: String) -> Data { Data("\(service)\n\(account)".utf8) }
 }
 
 enum PhoneApprovalSetup {
@@ -166,7 +238,7 @@ enum PhoneApprovalSetup {
     /// PHONE_APPROVAL_STATUS: UTF-8 JSON
     /// `{"appTokenSaved":bool,"baseURL":string,"enabled":bool,"userKeySaved":bool}`.
     /// Whether each secret is there, never what it is.
-    static func status(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretReader()) -> Data {
+    static func status(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretStore()) -> Data {
         let service = PhoneApprovalConfig.service(defaults)
         let object: [String: Any] = [
             "enabled": PhoneApprovalConfig.isEnabled(defaults),
