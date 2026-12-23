@@ -57,6 +57,7 @@ export function setupPayload(values) {
 }
 
 // PHONE_APPROVAL_STATUS: { enabled, appTokenSaved, userKeySaved, baseURL }, or null.
+// With `result` only when it answers a setup.
 export function parseStatus(payload) {
   let o;
   try { o = JSON.parse(dec.decode(payload)); } catch (e) { return null; }
@@ -64,8 +65,18 @@ export function parseStatus(payload) {
   const { enabled, appTokenSaved, userKeySaved, baseURL } = o;
   if (typeof enabled !== 'boolean' || typeof appTokenSaved !== 'boolean'
     || typeof userKeySaved !== 'boolean' || typeof baseURL !== 'string') return null;
-  return { enabled, appTokenSaved, userKeySaved, baseURL };
+  const status = { enabled, appTokenSaved, userKeySaved, baseURL };
+  if (Object.hasOwn(ANSWERS, o.result)) status.result = o.result;
+  return status;
 }
+
+const ANSWERS = {
+  saved: 'Saved. The Mac now has:',
+  notSaved: 'The Mac could not save everything to its Keychain. A key shown as saved may still be the old one. Enter the keys again. The Mac now has:',
+  refused: 'The Mac did not accept this and changed nothing. It has:',
+};
+// What became of the setup this status answers.
+export function answerText(status) { return ANSWERS[status.result]; }
 
 // What to show. The menu entry: the host offers setup (capability bit 10) and
 // said what is set, which it tells only a device that may change it. The card

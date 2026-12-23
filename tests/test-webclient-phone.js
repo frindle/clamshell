@@ -1,6 +1,6 @@
 // Tests for webclient/phone.js: the PHONE_APPROVAL_SETUP payload, the
-// PHONE_APPROVAL_STATUS reader, when the setup card and menu entry show, and
-// the form. The keys are made up.
+// PHONE_APPROVAL_STATUS reader, when the setup card and menu entry show, the
+// form, and how client.js wires them to the session. The keys are made up.
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
@@ -86,6 +86,9 @@ test('the status is read only in its documented shape', () => {
   // The exact bytes the Mac sends (PhoneApprovalSetupTests.testStatusSaysWhatIsSetAndNeverASecret).
   assert.deepStrictEqual(P.parseStatus(enc('{"appTokenSaved":true,"baseURL":"https://mac.example.com","enabled":true,"userKeySaved":false}')),
     { enabled: true, appTokenSaved: true, userKeySaved: false, baseURL: ADDRESS });
+  const answer = (result) => P.parseStatus(enc(JSON.stringify({ ...both, result })));
+  for (const result of ['saved', 'notSaved', 'refused']) assert.deepStrictEqual(answer(result), { ...both, result });
+  for (const result of [undefined, null, true, 'other', 'toString']) assert.deepStrictEqual(answer(result), both, String(result));
   for (const bad of ['', 'not json', '[]', 'null', '{"enabled":true,"appTokenSaved":true,"userKeySaved":true}',
     '{"enabled":"yes","appTokenSaved":true,"userKeySaved":true,"baseURL":""}',
     '{"enabled":true,"appTokenSaved":1,"userKeySaved":true,"baseURL":""}',
@@ -135,9 +138,18 @@ test('the address starts as what the Mac has, else this https page\'s origin', (
   assert.strictEqual(P.startAddress(missing, ''), '');
 });
 
-// A minimal DOM: just what buildPhoneForm touches.
+// A minimal DOM: just what buildPhoneForm and the card in client.js touch.
 class El {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.handlers = {}; this.value = ''; }
+  constructor(tag) {
+    this.tag = tag; this.attrs = {}; this.children = []; this.handlers = {}; this.value = ''; this.style = {};
+    this.classes = new Set();
+    this.classList = {
+      add: (c) => this.classes.add(c), remove: (c) => this.classes.delete(c),
+      toggle: (c, on) => { if (on) this.classes.add(c); else this.classes.delete(c); },
+    };
+  }
+  replaceChildren(...c) { this.children = c; }
+  focus() {}
   setAttribute(k, v) { this.attrs[k] = v; }
   append(...c) { this.children.push(...c); }
   addEventListener(t, f) { this.handlers[t] = f; }
@@ -189,6 +201,106 @@ test('sending clears the fields; a refused form keeps what was typed', () => {
   assert.deepStrictEqual(got[1], { appToken: TOKEN, userKey: USER, baseURL: ADDRESS, enable: false });
   assert.deepStrictEqual([f.appToken.value, f.userKey.value, f.baseURL.value], ['', '', '']);
 });
+
+// The card and phone approval parts of client.js, run on a fake page.
+function fakePage() {
+  const code = source('Sources/Clamshell/Resources/webclient/client.js');
+  const cards = code.match(/function hideCard\(\) \{[\s\S]*?\n\}\n[\s\S]*?\nfunction showCard\([\s\S]*?\n\}\n/)[0];
+  const phone = code.match(/\/\/ Phone approval setup \(phone\.js\)[\s\S]*?(?=\/\/ MARK: - Offline shell)/)[0];
+  const els = {};
+  const byId = (id) => (els[id] ??= new El(id));
+  const page = { byId, sent: [], timers: [], flow: { isSecure: true }, ws: { readyState: 1 } };
+  const scope = {
+    ...P, CAP, hostHas, flow: page.flow, ws: page.ws, WebSocket: { OPEN: 1 },
+    document: { createElement: (t) => new El(t), getElementById: byId },
+    send: (m) => page.sent.push(m), frameMsg: (type, body) => ({ type, body }), T: { PHONE_APPROVAL_SETUP: P.PHONE_APPROVAL_SETUP },
+    setTimeout: (f) => page.timers.push(f), clearTimeout: () => {}, safeStorage: () => null, location: { origin: ADDRESS },
+    renderForget: () => {}, statusEl: byId('status'), canvas: byId('canvas'),
+  };
+  for (const id of ['authPanel', 'authTitle', 'authText', 'authRows', 'authButtons', 'authForget']) scope[id] = byId(id);
+  Object.assign(page, new Function(...Object.keys(scope), `${cards}\n${phone}\nreturn { onPhoneStatus, showPhoneForm };`)(...Object.values(scope)));
+  page.status = (s) => page.onPhoneStatus(new TextEncoder().encode(JSON.stringify(s)));
+  page.text = () => byId('authText').textContent;
+  // Opens the form, types both keys and returns the form.
+  page.typed = () => {
+    page.showPhoneForm();
+    const form = byId('authRows').children.at(-1);
+    [form.children[0].value, form.children[1].value] = [TOKEN, USER];
+    return form;
+  };
+  page.submit = (form) => form.handlers.submit({ preventDefault: () => {} });
+  return page;
+}
+function onPage(run) {
+  setHostCapabilities(CAP.phoneApprovalSetup);
+  try { run(fakePage()); } finally { setHostCapabilities(0); }
+}
+
+test('client.js: a status from a host that does not offer the setup shows nothing', () => onPage((page) => {
+  setHostCapabilities(0);
+  page.status(missing);
+  page.showPhoneForm();
+  assert.notStrictEqual(page.byId('phoneBtn').hidden, false);
+  assert.ok(!page.byId('phoneCard').classes.has('show'));
+  assert.deepStrictEqual(page.byId('authRows').children, []);
+  setHostCapabilities(CAP.phoneApprovalSetup);
+  page.status(missing);
+  assert.strictEqual(page.byId('phoneBtn').hidden, false);
+  assert.ok(page.byId('phoneCard').classes.has('show'));
+}));
+
+test('client.js: only the host\'s "saved" is shown as saved', () => onPage((page) => {
+  for (const [result, says] of [['saved', /^Saved\./], ['notSaved', /could not save/], ['refused', /changed nothing/]]) {
+    page.status(both);
+    page.submit(page.typed());
+    const { type, body } = page.sent.pop();
+    assert.strictEqual(type, 0x5D);
+    assert.deepStrictEqual(decode(body), { v: 1, appToken: TOKEN, userKey: USER, baseURL: ADDRESS });
+    assert.deepStrictEqual(page.byId('authRows').children, [], 'the fields left the page');
+    page.status(both); // not an answer: it has no result
+    assert.match(page.text(), /^Sent\./);
+    page.status({ ...both, result });
+    assert.match(page.text(), says);
+    assert.strictEqual(/^Saved/.test(page.text()), result === 'saved');
+    assert.strictEqual(page.byId('authRows').children.length, 4, 'what the Mac has');
+  }
+}));
+
+test('client.js: a setup that cannot be sent says so and keeps what was typed', () => {
+  for (const lose of [(page) => { page.flow.isSecure = false; }, (page) => { page.ws.readyState = 3; }]) {
+    onPage((page) => {
+      page.status(missing);
+      const form = page.typed();
+      lose(page);
+      page.submit(form);
+      assert.deepStrictEqual(page.sent, []);
+      assert.match(page.text(), /nothing was sent/);
+      assert.deepStrictEqual([form.children[0].value, form.children[1].value], [TOKEN, USER]);
+      assert.strictEqual(page.byId('authRows').children.at(-1), form);
+    });
+  }
+});
+
+test('client.js: without an answer the card stops waiting, and a late one still shows', () => onPage((page) => {
+  page.status(missing);
+  page.submit(page.typed());
+  page.timers.pop()();
+  assert.match(page.text(), /^No answer/);
+  page.status({ ...both, result: 'saved' });
+  assert.match(page.text(), /^Saved\./);
+  page.submit(page.typed());
+  page.status({ ...both, result: 'saved' });
+  page.timers.pop()();
+  assert.match(page.text(), /^Saved\./, 'an answered setup is left alone');
+}));
+
+test('client.js: closing the form leaves no key in the page', () => onPage((page) => {
+  page.status(missing);
+  page.typed();
+  page.byId('authButtons').children[0].handlers.click();
+  assert.strictEqual(page.byId('authPanel').hidden, true);
+  assert.deepStrictEqual(page.byId('authRows').children, []);
+}));
 
 test('nothing in phone.js stores or prints a key', () => {
   const code = source('Sources/Clamshell/Resources/webclient/phone.js').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');

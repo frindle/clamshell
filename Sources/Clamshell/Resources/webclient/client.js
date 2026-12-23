@@ -28,8 +28,8 @@ import {
 } from '/client/fullscreen.js';
 import { buildCredentialForm, loginPayload, loginProblem, LoginLimiter } from '/client/login.js';
 import {
-  PHONE_APPROVAL_SETUP, PHONE_APPROVAL_STATUS, PHONE_DISMISSED_KEY, buildPhoneForm, parseStatus, phoneProblem,
-  phoneSetupUI, setupPayload, startAddress, statusRows,
+  PHONE_APPROVAL_SETUP, PHONE_APPROVAL_STATUS, PHONE_DISMISSED_KEY, answerText, buildPhoneForm, parseStatus,
+  phoneProblem, phoneSetupUI, setupPayload, startAddress, statusRows,
 } from '/client/phone.js';
 import {
   AuthFlow, KnownHosts, WEB_CAPS, hasWebCrypto, idbStore, memoryStore, loadDeviceKey, loadKnownHosts,
@@ -501,7 +501,10 @@ const authButtons = document.getElementById('authButtons');
 const authForget = document.getElementById('authForget');
 const unverifiedBanner = document.getElementById('unverifiedBanner');
 
-function hideCard() { authPanel.hidden = true; }
+function hideCard() {
+  authPanel.hidden = true;
+  authRows.replaceChildren(); // a form closed without sending leaves no key or password in the page
+}
 
 function showCard({ title, text, rows = [], buttons = [], forgetHostId = null }) {
   authTitle.textContent = title;
@@ -1512,6 +1515,8 @@ const phoneBtn = document.getElementById('phoneBtn');
 const phoneCard = document.getElementById('phoneCard');
 let phoneStatus = null; // this session's PHONE_APPROVAL_STATUS: what is set, never a key
 let phoneAwaiting = false; // a setup was sent and the Mac has not answered yet
+let phoneTimer = 0;
+const PHONE_SENT = 'Sent. Waiting for the Mac to answer…';
 function phoneDismissed() {
   try { const st = safeStorage(); return !!st && st.getItem(PHONE_DISMISSED_KEY) === '1'; } catch (e) { return false; }
 }
@@ -1526,9 +1531,9 @@ function onPhoneStatus(payload) {
   if (!s) return;
   phoneStatus = s;
   updatePhoneUI();
-  if (!phoneAwaiting) return;
+  if (!phoneAwaiting || !s.result) return;
   phoneAwaiting = false;
-  showCard({ title: 'Phone approval', text: 'The Mac now has:', rows: statusRows(s), buttons: [['OK', false, hideCard]] });
+  showCard({ title: 'Phone approval', text: answerText(s), rows: statusRows(s), buttons: [['OK', false, hideCard]] });
 }
 function showPhoneForm() {
   if (!phoneStatus) return;
@@ -1540,10 +1545,20 @@ function showPhoneForm() {
       const problem = phoneProblem(values);
       const body = problem ? null : setupPayload(values);
       if (!body) { authText.textContent = problem || 'The web address is too long.'; return false; }
+      if (!flow || !flow.isSecure || !ws || ws.readyState !== WebSocket.OPEN) { // send() would drop it silently
+        authText.textContent = 'Not connected to the Mac, so nothing was sent. Try again once it is back.';
+        return false;
+      }
       send(frameMsg(T.PHONE_APPROVAL_SETUP, body)); // inside the encrypted session; never stored
       phoneAwaiting = true;
       authRows.replaceChildren(); // the fields leave the page with the keys
-      authText.textContent = 'Sent. Waiting for the Mac to answer…';
+      authText.textContent = PHONE_SENT;
+      clearTimeout(phoneTimer);
+      phoneTimer = setTimeout(() => {
+        if (phoneAwaiting && authText.textContent === PHONE_SENT) {
+          authText.textContent = 'No answer from the Mac, so the change may not be saved. Reload this page to see what the Mac has.';
+        }
+      }, 15000);
       return true;
     },
   });
