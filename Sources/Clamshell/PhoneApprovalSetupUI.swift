@@ -5,7 +5,7 @@ import AppKit
 // use. A small hand-laid NSStackView like the Diagnostics window. A saved key
 // is never shown, only whether it is saved.
 
-final class PhoneApprovalSetupWindowController: NSWindowController {
+final class PhoneApprovalSetupWindowController: NSWindowController, NSWindowDelegate {
     private let appToken = NSSecureTextField()
     private let userKey = NSSecureTextField()
     private let address = NSTextField()
@@ -22,6 +22,7 @@ final class PhoneApprovalSetupWindowController: NSWindowController {
         window.isReleasedWhenClosed = false // reopened from the menu after Close
         window.center()
         super.init(window: window)
+        window.delegate = self
         buildContent()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -65,8 +66,6 @@ final class PhoneApprovalSetupWindowController: NSWindowController {
     }
 
     override func showWindow(_ sender: Any?) {
-        appToken.stringValue = ""
-        userKey.stringValue = ""
         address.stringValue = UserDefaults.standard.string(forKey: PhoneApprovalConfig.baseURLKey) ?? ""
         message.stringValue = ""
         showState()
@@ -90,8 +89,7 @@ final class PhoneApprovalSetupWindowController: NSWindowController {
         case .failure(let problem):
             show(problem.description, error: true)
         case .success(let change):
-            appToken.stringValue = "" // what was typed leaves the window either way
-            userKey.stringValue = ""
+            clearKeys() // what was typed leaves the window either way
             if PhoneApprovalSetup.apply(change) {
                 clog("DEVICES: phone approval set up on this Mac: \(change)")
                 show("Saved.", error: false)
@@ -107,5 +105,13 @@ final class PhoneApprovalSetupWindowController: NSWindowController {
         message.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
+    private func clearKeys() {
+        appToken.stringValue = ""
+        userKey.stringValue = ""
+    }
+
     @objc private func closeWindow() { close() }
+
+    /// The window is kept for the next time, so the keys must not stay in it.
+    func windowWillClose(_ notification: Notification) { clearKeys() }
 }
