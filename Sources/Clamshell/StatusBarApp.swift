@@ -132,7 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         coordinator.onWrongShape = { [weak self] preset in
             guard let self, self.streamCollapsed else { return }
             self.coordinator.restore { [weak self] in
-                self?.applyExternalCollapse(preset: preset, dual: false, fromStream: true)
+                guard let self, RecreateFlow.shouldReapply(state: self.coordinator.state) else { return }
+                self.applyExternalCollapse(preset: preset, dual: false, fromStream: true)
             }
         }
 

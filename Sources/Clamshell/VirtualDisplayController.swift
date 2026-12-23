@@ -67,11 +67,11 @@ final class VirtualDisplayController {
     /// we didn't destroy ourselves (WindowServer reclaiming it).
     var onUnexpectedTermination: ((VirtualSlot) -> Void)?
 
-    /// Fired on the main queue when display A still has the wrong shape after
-    /// every check: the owner destroys and creates it again. At most once per
-    /// requested size (`recreatedFor`), so a size macOS cannot give never loops.
+    /// Fired on the main queue when display A still has the wrong shape from the 3rd
+    /// check on: the owner destroys and creates it again. At most once per
+    /// requested size (`recreate`), so a size macOS cannot give never loops.
     var onWrongShape: ((DisplayPreset) -> Void)?
-    private var recreatedFor: DisplayPreset?
+    private var recreate = RecreateBudget()
 
     /// Creates a virtual display in the given slot, retrying briefly off the
     /// caller's back (asyncAfter, never blocking the main thread). Creation
@@ -243,17 +243,18 @@ final class VirtualDisplayController {
     /// may pick the 1x mode, async-restore a stale saved mode, or (in place,
     /// for a size it has not seen) fall back to its own 1600x1200. Check now,
     /// then every second for 6s (enforce, don't just set once), per slot; if
-    /// the shape is still wrong on the last check, ask for a re-create.
+    /// the shape is still wrong from the 3rd check on, ask for a re-create (no
+    /// switch has ever worked on this Mac, and a wrong mode never settled by itself).
     private func startHiDPIEnforcement(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot) {
-        assertHiDPIMode(id: id, preset: preset, slot: slot, lastCheck: false)
+        if slot == .a { recreate.request(preset) }
+        assertHiDPIMode(id: id, preset: preset, slot: slot, giveUp: false)
         hiDPITimers[slot]?.invalidate()
         var ticks = 0
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self, self.displays[slot] != nil else { t.invalidate(); return }
             ticks += 1
-            let last = ticks >= 6
-            if last { t.invalidate(); self.hiDPITimers[slot] = nil }
-            self.assertHiDPIMode(id: id, preset: preset, slot: slot, lastCheck: last)
+            if ticks >= 6 { t.invalidate(); self.hiDPITimers[slot] = nil }
+            self.assertHiDPIMode(id: id, preset: preset, slot: slot, giveUp: ticks >= 3)
         }
         RunLoop.main.add(timer, forMode: .common)
         hiDPITimers[slot] = timer
@@ -263,16 +264,16 @@ final class VirtualDisplayController {
         ReportedMode(width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight)
     }
 
-    private func assertHiDPIMode(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot, lastCheck: Bool) {
+    private func assertHiDPIMode(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot, giveUp: Bool) {
         let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue!] as CFDictionary
         let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
         let action = DisplayShapePlan.decide(
             preset: preset, current: CGDisplayCopyDisplayMode(id).map(Self.reported),
-            modes: modes.map(Self.reported), lastCheck: lastCheck,
-            mayRecreate: slot == .a && recreatedFor != preset)
+            modes: modes.map(Self.reported), giveUp: giveUp,
+            mayRecreate: slot == .a && recreate.mayRecreate(for: preset))
         switch action {
         case .keep:
-            if slot == .a { recreatedFor = nil }
+            break
         case .wait:
             let want = DisplayShapePlan.expected(for: preset)
             clog("virtual display \(slot.rawValue) is not yet \(want.width)x\(want.height) points (\(modes.count) modes offered)")
@@ -293,7 +294,7 @@ final class VirtualDisplayController {
             // The stream rebuilt itself for the wrong size; make it look again.
             if err == .success { StreamFleet.shared?.displaySizeChanged() }
         case .recreate:
-            recreatedFor = preset
+            recreate.spend(for: preset)
             clog("virtual display \(slot.rawValue) is still the wrong shape for \(preset.name) — creating it again")
             onWrongShape?(preset)
         }

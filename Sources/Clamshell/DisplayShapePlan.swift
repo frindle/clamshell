@@ -35,7 +35,7 @@ enum DisplayShapePlan {
     }
 
     static func decide(preset: DisplayPreset, current: ReportedMode?, modes: [ReportedMode],
-                       lastCheck: Bool, mayRecreate: Bool) -> Action {
+                       giveUp: Bool, mayRecreate: Bool) -> Action {
         let want = expected(for: preset)
         if current == want { return .keep }
         let exact = modes.firstIndex(of: want)
@@ -43,8 +43,38 @@ enum DisplayShapePlan {
         if let c = current, c.width == want.width, c.height == want.height {
             return exact.map(Action.switchTo) ?? .keep
         }
-        // Wrong shape. Earlier checks already tried any switch, so the last one gives up on it.
-        if lastCheck && mayRecreate { return .recreate }
+        // Same shape at another size: the picture fills the window, nothing to fix by tearing down.
+        if let c = current, sameShape(c, want) { return exact.map(Action.switchTo) ?? .keep }
+        // Wrong shape. Earlier checks already tried any switch, so a late check gives up on it.
+        if giveUp && mayRecreate { return .recreate }
         return exact.map(Action.switchTo) ?? .wait
     }
+
+    /// Aspect ratios within 1%: macOS may round a size by a point or two.
+    private static func sameShape(_ a: ReportedMode, _ b: ReportedMode) -> Bool {
+        a.width > 0 && a.height > 0
+            && abs(a.width * b.height - b.width * a.height) * 100 <= a.height * b.width
+    }
+}
+
+/// At most one re-create per requested size, however the display reads in between.
+struct RecreateBudget {
+    private var spentFor: DisplayPreset?
+
+    /// A different requested size starts with a fresh budget; the same size keeps it.
+    mutating func request(_ preset: DisplayPreset) { if spentFor != preset { spentFor = nil } }
+    func mayRecreate(for preset: DisplayPreset) -> Bool { spentFor != preset }
+    mutating func spend(for preset: DisplayPreset) { spentFor = preset }
+}
+
+/// Ordering rules around a re-create: restore, the page reconnects with its own
+/// size while the owner waits for the windows, then the completion runs.
+enum RecreateFlow {
+    /// restore() sets .idle at once but puts the windows back 2 s later; a
+    /// snapshot taken in between would overwrite the owner's real layout.
+    static func shouldSnapshotLayout(restoreInFlight: Bool) -> Bool { !restoreInFlight }
+
+    /// Only re-apply the old request if nobody collapsed in the gap: a
+    /// reconnect already brought the page's newest size.
+    static func shouldReapply(state: CollapseCoordinator.State) -> Bool { state == .idle }
 }

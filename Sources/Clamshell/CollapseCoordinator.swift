@@ -173,7 +173,7 @@ final class CollapseCoordinator {
         state = .collapsing // set before any async work so a disconnect in the gap still schedules a restore
         clog("collapsing to \(preset.name)\(dualMode ? " + \(presetB.name) (dual)" : "")")
 
-        layout.snapshot()
+        if RecreateFlow.shouldSnapshotLayout(restoreInFlight: layoutRestoreInFlight) { layout.snapshot() }
 
         virtualDisplay.create(preset: preset, slot: .a, resizable: resizable) { [weak self] virtualID in
             guard let self else { return }
