@@ -32,9 +32,10 @@ export const AUTH = {
   maxNameBytes: 64, tagBytes: 16, counterLimit: 2 ** 48,
 };
 // What the web client really does today: relative mouse (pointer lock) and
-// the extra mouse buttons, the Restart button (bit 7) and the Log in form for
-// the login window (bit 8). It never sends text input. Bits 4 to 6 stay 0.
-export const WEB_CAPS = (1 << 1) | (1 << 3) | (1 << 7) | (1 << 8);
+// the extra mouse buttons, the Restart button (bit 7), the Log in form for
+// the login window (bit 8) and the phone approval setup form (bit 10). It
+// never sends text input. Bits 4 to 6 and 9 stay 0.
+export const WEB_CAPS = (1 << 1) | (1 << 3) | (1 << 7) | (1 << 8) | (1 << 10);
 // A choice of this client: the page is served by the host, so there is no
 // separate release number to report.
 export const WEB_CLIENT_VERSION = '1';
