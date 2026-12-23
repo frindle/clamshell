@@ -86,6 +86,8 @@ framing survives any transport — the parser accepts arbitrary byte chunks.)
 | 0x5A | FILE_DATA        | both          | id(4 BE), then the next bytes of the file, at most 64 KB |
 | 0x5B | FILE_END         | both          | id(4 BE), status(1) |
 | 0x5C | LOGIN_CREDENTIALS | client → host | UTF-8 JSON — a saved login for the login window; see "Login window". Only to a host that advertises `loginCredentials` |
+| 0x5D | PHONE_APPROVAL_SETUP | client → host | UTF-8 JSON, at most 1024 bytes, inside the encrypted session — the Pushover keys, web address and switch; see "Approval from a phone". Only to a host that advertises `phoneApprovalSetup` |
+| 0x5E | PHONE_APPROVAL_STATUS | host → client | UTF-8 JSON — what is set for phone approval, never a key; see "Approval from a phone" |
 
 Reserved, not specified yet: 0x55–0x57 (further peripheral messages).
 0x40–0x4C (Window Handoff v2, adopted by v3) and 0x70–0x85 (v3, app-host) are
@@ -715,7 +717,7 @@ Devices list words it) and its fingerprint, with a link
 Pushover to drop it after 10 minutes.
 
 Settings (`defaults`, domain `com.frindle.clamshell`; the host's Devices menu
-has the switch):
+has the switch, and "Setting it up" below sets the rest):
 
 - `phoneApprovalEnabled` (bool): the switch "Approve New Devices from a Phone
   (Pushover)".
@@ -727,9 +729,50 @@ has the switch):
   `pushover-app-token` (the Pushover application token) and account
   `pushover-user-key` (the owner's user key).
 
+If any setting or item is missing, nothing is sent.
+
+Setting it up. Two screens set the same things, and neither shows a stored key:
+
+- On the Mac: Devices > "Set Up Phone Approval…" opens a window with the
+  application token and the user key (hidden as typed), the web address, and
+  for each key whether it is saved. A key left empty keeps the stored one.
+  Save checks everything first, then writes.
+- In the browser client, once signed in: "Phone approval…" in its menu, and a
+  card after sign-in while a key is missing (until "Not now", which is the one
+  thing kept in the browser). It appears only when the host set
+  `phoneApprovalSetup` (bit 10) and sent PHONE_APPROVAL_STATUS. The fields are
+  cleared once sent; the keys are never kept in the browser.
+
+Both check that a key is 30 letters and digits (A–Z, a–z, 0–9) and that the
+address is `https://host` or `https://host:port` with no path, query, fragment
+or user name. A key goes to its Keychain item (updated, or added when there is
+none, with the class, service and account above) and the address and switch to
+the settings.
+
+PHONE_APPROVAL_SETUP (client → host) is UTF-8 JSON, at most 1024 bytes:
+`{"v":1,"appToken":"…","userKey":"…","baseURL":"https://host[:port]","enable":true}`.
+Every field but `v` may be left out; one that is left out or empty keeps what
+the host has, and `enable` can only turn the switch on. The host takes it only
+on the Mac host's primary listener (not the login-window agent, not another
+display's listener), only inside SECURE, only from a device that set bit 10,
+and only from a device that is trusted when the message is read. Choosing the
+user key chooses where approval links go, so it takes what approving a device
+takes. Anything else — and a malformed or oversize message, a bad key or a bad
+address — changes nothing, and the host logs that it ignored a setup and why,
+never a value. A change is logged as one line naming the device and which
+settings it set, never a value.
+
+PHONE_APPROVAL_STATUS (host → client) is UTF-8 JSON
+`{"appTokenSaved":bool,"baseURL":"https://host[:port]" or "","enabled":bool,"userKeySaved":bool}`:
+whether each key is saved, never a key. The host sends it after HOST_INFO to a
+device that may set things up, and after each setup it took.
+
+The command line still works instead of the screens:
+
   `security add-generic-password -s clamshell-phone-approval -a pushover-app-token -w`
 
-If any setting or item is missing, nothing is sent.
+and the same with `-a pushover-user-key`. For an item made that way, macOS may
+ask once on the Mac before Clamshell can read or update it.
 
 The token is 32 bytes from `SecRandomCopyBytes` (64 hex digits), bound to one
 device id, good for one decision and for 10 minutes, and void as soon as that
@@ -756,7 +799,8 @@ A Windows host (`WindowsServer/`) takes part in the handshake above and reports
 approval window, in the Devices section of its Settings, or with its command
 line (`ClamshellServer approve <id or fingerprint>`, also `devices`, `deny`,
 `revoke` and `forget`). It does not accept DEVICE_DECISION, so it sets
-capability bit 4 to 0 in every challenge and sends no DEVICE_PENDING.
+capability bit 4 to 0 in every challenge and sends no DEVICE_PENDING. It has
+no phone approval either: bit 10 is 0, so the browser client offers no setup.
 
 Its host identity key is a P-256 key in the current user's Windows CNG key
 store (software provider, key name `Clamshell.Host.IdentityKey.v1`, not
@@ -818,6 +862,7 @@ that sent no challenge has every bit 0.
 | 7 | `restart` | host: accepts RESTART_REQUEST. Client: can send one |
 | 8 | `loginCredentials` | host: this host is the login-window agent and types a saved login for a client. Client: can send one — see "Login window" |
 | 9 | `appHost` | both: speaks Window Handoff v3 (app-host) on the control connection — see "Window Handoff v3" |
+| 10 | `phoneApprovalSetup` | host: takes PHONE_APPROVAL_SETUP and sends PHONE_APPROVAL_STATUS (the Mac host's primary listener only). Client: can show the setup form — see "Approval from a phone" |
 
 Unassigned bits are sent as 0 and ignored on receipt.
 
