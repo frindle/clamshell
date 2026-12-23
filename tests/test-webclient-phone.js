@@ -71,9 +71,14 @@ test('what the host would refuse is not sent, with the host\'s words', () => {
   assert.strictEqual(P.phoneProblem({ appToken: TOKEN, userKey: USER, baseURL: ADDRESS }), null);
 });
 
-test('addresses the host takes are kept as typed, less one trailing slash', () => {
+test('an address is kept as a browser writes it in Origin, less one trailing slash', () => {
   assert.strictEqual(P.cleanAddress(` ${ADDRESS}/ `), ADDRESS);
   assert.strictEqual(P.cleanAddress(`${ADDRESS}:8443`), `${ADDRESS}:8443`);
+  for (const typed of [`${ADDRESS}:443`, `${ADDRESS}:443/`, `${ADDRESS}:`, 'https://MAC.example.com']) {
+    assert.strictEqual(P.cleanAddress(typed), ADDRESS, typed);
+  }
+  assert.strictEqual(P.cleanAddress('https://m\u00e4c.example.com'), 'https://xn--mc-via.example.com');
+  assert.strictEqual(P.cleanAddress(`${ADDRESS}\\approve`), null);
   assert.strictEqual(P.cleanAddress(`${ADDRESS}//`), null);
   assert.strictEqual(P.cleanAddress(undefined), null);
   assert.strictEqual(P.validKey(TOKEN), true);

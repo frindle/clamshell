@@ -19,13 +19,14 @@ const dec = new TextDecoder();
 export function validKey(s) { return typeof s === 'string' && /^[A-Za-z0-9]{30}$/.test(s); }
 
 // "https://host" or "https://host:port" with nothing after it (one trailing
-// slash is dropped), as the host takes it; null for anything else.
+// slash is dropped), as a browser spells it in its Origin header, which is what
+// the host compares: no default port, a punycode host. null for anything else.
 export function cleanAddress(s) {
   if (typeof s !== 'string') return null;
   let t = s.trim();
   if (t.endsWith('/')) t = t.slice(0, -1);
-  if (!/^https:\/\/[^/?#@\s]+$/.test(t)) return null;
-  try { return new URL(t).hostname ? t : null; } catch (e) { return null; }
+  if (!/^https:\/\/[^/\\?#@\s]+$/.test(t)) return null;
+  try { return new URL(t).origin; } catch (e) { return null; }
 }
 
 function trimmed({ appToken = '', userKey = '', baseURL = '', enable = false } = {}) {

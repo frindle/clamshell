@@ -184,7 +184,8 @@ enum PhoneApprovalSetup {
         if let user, !isWellFormedKey(user) { return .failure(.badUserKey) }
         var origin: String?
         if let base {
-            guard let o = PhoneApprovalConfig.origin(base) else { return .failure(.badAddress) }
+            // A browser's Origin header has the ASCII (punycode) form of a host name.
+            guard base.allSatisfy(\.isASCII), let o = PhoneApprovalConfig.origin(base) else { return .failure(.badAddress) }
             origin = o
         }
         return .success(Change(appToken: token, userKey: user, baseURL: origin, enable: enable))

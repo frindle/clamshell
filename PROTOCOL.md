@@ -745,7 +745,9 @@ Setting it up. Two screens set the same things, and neither shows a stored key:
 
 Both check that a key is 30 letters and digits (A–Z, a–z, 0–9) and that the
 address is `https://host` or `https://host:port` with no path, query, fragment
-or user name. A key goes to its Keychain item (class, service and account as
+or user name. The address is saved as browsers write it in `Origin`, which the
+approve page is checked against: without `:443`, and the host name in ASCII (the
+browser client converts it, the Mac refuses anything else). A key goes to its Keychain item (class, service and account as
 above; an item that is there is replaced) and the address and switch to the
 settings. macOS lets only the build that made an item read its password without
 asking, and every update is another build. So the key is not in the password,

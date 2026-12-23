@@ -324,6 +324,9 @@ final class PhoneApprovalTests: XCTestCase {
         var off = base; off[PhoneApprovalConfig.enabledKey] = false
         XCTAssertNil(PhoneApprovalConfig.load(defaults: defaults(off), secrets: secrets))
         XCTAssertNil(PhoneApprovalConfig.load(defaults: defaults(base), secrets: FakeSecrets(items: [:])))
+        var port = base; port[PhoneApprovalConfig.baseURLKey] = "https://clamshell.example.invalid:443"
+        XCTAssertEqual(PhoneApprovalConfig.load(defaults: defaults(port), secrets: secrets)?.baseURL,
+                       "https://clamshell.example.invalid", "a browser's Origin header has no default port")
         var http = base; http[PhoneApprovalConfig.baseURLKey] = "http://clamshell.example.invalid"
         XCTAssertNil(PhoneApprovalConfig.load(defaults: defaults(http), secrets: secrets))
         var path = base; path[PhoneApprovalConfig.baseURLKey] = "https://clamshell.example.invalid/x"

@@ -87,6 +87,11 @@ final class PhoneApprovalSetupTests: XCTestCase {
         XCTAssertEqual(try? PhoneApprovalSetup.change(appToken: "", userKey: "  ", baseURL: "").get(), Change())
         XCTAssertEqual((try? PhoneApprovalSetup.change(appToken: "", userKey: "", baseURL: address + ":8443").get())?.baseURL,
                        address + ":8443")
+        // As a browser spells it in its Origin header, which the approve page is checked against.
+        for typed in [address + ":443", address + ":443/", address + ":"] {
+            XCTAssertEqual((try? PhoneApprovalSetup.change(appToken: "", userKey: "", baseURL: typed).get())?.baseURL,
+                           address, typed)
+        }
 
         func problem(_ token: String = "", _ user: String = "", _ base: String = "") -> PhoneApprovalSetup.Problem? {
             if case .failure(let p) = PhoneApprovalSetup.change(appToken: token, userKey: user, baseURL: base) { return p }
@@ -96,7 +101,7 @@ final class PhoneApprovalSetupTests: XCTestCase {
         XCTAssertEqual(problem(appToken, "short"), .badUserKey)
         for bad in ["http://mac.example.com", "https://mac.example.com/approve", "https://mac.example.com?x=1",
                     "https://mac.example.com#x", "https://someone:pw@mac.example.com", "https://someone@mac.example.com",
-                    "https://", "mac.example.com", "ftp://mac.example.com"] {
+                    "https://", "mac.example.com", "ftp://mac.example.com", "https://m\u{e4}c.example.com"] {
             XCTAssertEqual(problem(appToken, userKey, bad), .badAddress, bad)
         }
     }

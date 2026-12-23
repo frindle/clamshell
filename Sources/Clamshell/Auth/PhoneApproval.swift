@@ -440,12 +440,14 @@ struct PhoneApprovalConfig {
         defaults.string(forKey: serviceKey).flatMap { $0.isEmpty ? nil : $0 } ?? defaultService
     }
 
-    /// "https://host[:port]" from the setting, or nil for anything else.
+    /// "https://host[:port]" from the setting, or nil for anything else. Without
+    /// the default port, which a browser leaves out of its Origin header.
     static func origin(_ text: String) -> String? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasSuffix("/") { text.removeLast() }
         guard let c = URLComponents(string: text), c.scheme == "https", let host = c.host, !host.isEmpty,
               c.user == nil, c.password == nil, c.path.isEmpty, c.query == nil, c.fragment == nil else { return nil }
+        if c.port == 443 || text.hasSuffix(":"), let colon = text.lastIndex(of: ":") { text = String(text[..<colon]) }
         return text
     }
 
