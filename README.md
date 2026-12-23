@@ -734,6 +734,10 @@ form.
   runs, switches to the right one, and as a last resort creates the display
   again. The browser also reports a scale change (moving the window to another
   monitor) as a resize.
+- **A click in the browser no longer captures the mouse.** The pointer used to
+  stay trapped in the picture until Escape. It now only does that when you turn
+  on the menu's "Capture mouse (Esc releases)" (off by default, remembered per
+  browser, for games).
 
 ### 0.9.27 — 2026-11-20
 - **The browser client can run full screen with no app to install.**
