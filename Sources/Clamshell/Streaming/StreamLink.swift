@@ -202,6 +202,8 @@ final class StreamGate {
         var capabilities: StreamCapabilities = [.relativeMouse, .textInput, .extraButtons, .deviceApproval]
         if advertisesDeviceFeatures { capabilities.formUnion([.fileTransfer, .peripherals, .restart]) }
         if advertisesLoginCredentials { capabilities.insert(.loginCredentials) }
+        // Not the login-window agent: it runs as root, so its Keychain and preferences are not the user's.
+        if advertisesDeviceFeatures && !advertisesLoginCredentials { capabilities.insert(.phoneApprovalSetup) }
         if auth.requireApproval { capabilities.insert(.approvalRequired) }
         do {
             let handshake = try HostHandshake(identityKey: auth.identity.publicKey,

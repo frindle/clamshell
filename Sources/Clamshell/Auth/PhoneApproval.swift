@@ -401,15 +401,34 @@ enum PushoverMessage {
 
 protocol SecretReader {
     func secret(service: String, account: String) -> String?
+    /// Whether the item is there, without reading the secret.
+    func has(service: String, account: String) -> Bool
+}
+
+extension SecretReader {
+    func has(service: String, account: String) -> Bool { secret(service: service, account: account) != nil }
 }
 
 struct KeychainSecretReader: SecretReader {
+    /// The item both this reader and `KeychainSecretStore` use: class, service, account.
+    static func item(service: String, account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    /// Attributes only: the secret is not read, so this never asks for access to it.
+    func has(service: String, account: String) -> Bool {
+        var query = Self.item(service: service, account: account)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess
+    }
+
     func secret(service: String, account: String) -> String? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account,
-                                    kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var query = Self.item(service: service, account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
               let text = String(data: data, encoding: .utf8) else { return nil }
@@ -438,10 +457,15 @@ struct PhoneApprovalConfig {
     /// nil unless the base URL is a plain https origin and both secrets exist.
     static func load(defaults: UserDefaults = .standard, secrets: SecretReader = KeychainSecretReader()) -> PhoneApprovalConfig? {
         guard isEnabled(defaults), let base = origin(defaults.string(forKey: baseURLKey) ?? "") else { return nil }
-        let service = defaults.string(forKey: serviceKey).flatMap { $0.isEmpty ? nil : $0 } ?? defaultService
+        let service = Self.service(defaults)
         guard let app = secrets.secret(service: service, account: appTokenAccount),
               let user = secrets.secret(service: service, account: userKeyAccount) else { return nil }
         return PhoneApprovalConfig(baseURL: base, appToken: app, userKey: user)
+    }
+
+    /// The Keychain service the two items are under.
+    static func service(_ defaults: UserDefaults = .standard) -> String {
+        defaults.string(forKey: serviceKey).flatMap { $0.isEmpty ? nil : $0 } ?? defaultService
     }
 
     /// "https://host[:port]" from the setting, or nil for anything else.

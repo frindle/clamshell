@@ -368,6 +368,7 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard let device = link.device else { return }
         restartAllowed = link.phase == .accepted && device.capabilities.contains(.restart)
         restartFailures = 0
+        offerPhoneApprovalStatus(to: link, device: device)
         if HostFileSession.allowed(phase: link.phase, capabilities: device.capabilities) {
             let name = device.name
             fileSession = HostFileSession(onStored: { url in
@@ -516,6 +517,10 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             break // the host never offers a file, so there is nothing to answer
         case .loginCredentials:
             handleLoginCredentials(payload)
+        case .phoneApprovalSetup:
+            handlePhoneApprovalSetup(payload)
+        case .phoneApprovalStatus:
+            break // host to client only
         case .restartRequest:
             // The user name and password arrive inside the encrypted session, are used for
             // this one call and are never logged or kept (RestartService).
@@ -563,6 +568,58 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         }
         clog("STREAM: typing a login from \(link.device?.fingerprint ?? "a device") at the login window")
         injector?.text(credentials.typingPayload)
+    }
+
+    /// The user's own host on its primary listener; never the login-window
+    /// agent, which runs as root.
+    private var servesPhoneApprovalSetup: Bool { isPrimary && !acceptsLoginCredentials }
+    /// One setup at a time, in the order they came; the device list and the
+    /// Keychain stay off the stream queue.
+    private static let phoneApprovalQueue = DispatchQueue(label: "clamshell.phone-approval-setup")
+
+    /// The Pushover keys, web address and switch from a client
+    /// (PHONE_APPROVAL_SETUP). Only from a device that may approve others; the
+    /// log names the device and what changed, never a value.
+    private func handlePhoneApprovalSetup(_ payload: Data) {
+        guard let link = liveLink else { return }
+        let serving = servesPhoneApprovalSetup, phase = link.phase, device = link.device, store = auth.store
+        let who = device.map { "\($0.fingerprint) (\(DeviceTrustStore.storedName($0.name)))" } ?? "a connection in the clear"
+        Self.phoneApprovalQueue.async { [weak self] in
+            switch PhoneApprovalSetup.accept(payload, serving: serving, phase: phase, capabilities: device?.capabilities,
+                                             trusted: { device.map { store.isTrustedNow($0.id) } ?? false }) {
+            case .failure(let problem):
+                clog("DEVICES: ignored a phone approval setup from \(who): \(problem)")
+            case .success(let change):
+                if PhoneApprovalSetup.apply(change) {
+                    clog("DEVICES: phone approval set up from \(who): \(change)")
+                } else {
+                    clog("DEVICES: phone approval setup from \(who) could not be saved to the Keychain")
+                }
+                self?.sendPhoneApprovalStatus(to: link)
+            }
+        }
+    }
+
+    /// Tells a device that may set up phone approval what is set, so the web
+    /// client can offer its form. On `phoneApprovalQueue`, from `admitted`:
+    /// it reaches the client after HOST_INFO, which the gate sends once
+    /// onAdmit returns.
+    private func offerPhoneApprovalStatus(to link: StreamLink, device: VerifiedDevice) {
+        let serving = servesPhoneApprovalSetup, phase = link.phase, store = auth.store
+        Self.phoneApprovalQueue.async { [weak self] in
+            guard PhoneApprovalSetup.refusal(serving: serving, phase: phase, capabilities: device.capabilities,
+                                             trusted: { store.isTrustedNow(device.id) }) == nil else { return }
+            self?.sendPhoneApprovalStatus(to: link)
+        }
+    }
+
+    /// Off the stream queue (it asks the Keychain whether the items are there).
+    private func sendPhoneApprovalStatus(to link: StreamLink) {
+        let status = PhoneApprovalSetup.status()
+        queue.async { [weak self] in
+            guard let self, self.liveLink === link else { return }
+            self.send(StreamMessage.frame(type: .phoneApprovalStatus, payload: status))
+        }
     }
 
     // MARK: - Client display info -> host auto-configuration (on `queue`)

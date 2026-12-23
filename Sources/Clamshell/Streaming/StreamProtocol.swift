@@ -47,6 +47,9 @@ enum StreamMessageType: UInt8 {
     case fileEnd = 0x5B
     // 0x5C: saved login for the login window, client -> host (needs loginCredentials).
     case loginCredentials = 0x5C
+    // 0x5D, 0x5E: phone approval setup (needs phoneApprovalSetup).
+    case phoneApprovalSetup = 0x5D  // client -> host: UTF-8 JSON, the Pushover keys and web address
+    case phoneApprovalStatus = 0x5E // host -> client: UTF-8 JSON, what is set; never a secret
     // 0x60, 0x61: planned restart that skips the disk unlock once (needs restart).
     case restartRequest = 0x60 // client -> host: UTF-8 JSON {"username", "password"}
     case restartResult = 0x61  // host -> client: RestartService.Outcome (1 byte)
@@ -64,6 +67,8 @@ struct StreamCapabilities: OptionSet {
     static let peripherals      = StreamCapabilities(rawValue: 1 << 6)
     static let restart          = StreamCapabilities(rawValue: 1 << 7)
     static let loginCredentials = StreamCapabilities(rawValue: 1 << 8)
+    // Bit 9 is DeskCapability.appHost (Window Handoff v3).
+    static let phoneApprovalSetup = StreamCapabilities(rawValue: 1 << 10)
 }
 
 enum StreamCodec: UInt8 {

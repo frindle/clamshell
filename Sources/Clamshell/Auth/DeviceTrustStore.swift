@@ -244,6 +244,15 @@ final class DeviceTrustStore {
     func state(of id: String) -> DeviceState? { record(id: id)?.state }
     func isTrusted(_ id: String) -> Bool { state(of: id) == .trusted }
 
+    /// Trusted in the list as it is on disk now, read under the file lock like
+    /// `decideRelayed`, so a device revoked a moment ago by another process is not.
+    func isTrustedNow(_ id: String) -> Bool {
+        mutate { list, _ in
+            let trusted = list.contains { $0.id == id && $0.state == .trusted }
+            return (trusted, trusted)
+        }
+    }
+
     /// Oldest first.
     func waiting() -> [DeviceRecord] {
         all().filter { $0.state == .waiting }.sorted { $0.firstSeen < $1.firstSeen }

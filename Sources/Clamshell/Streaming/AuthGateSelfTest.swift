@@ -786,11 +786,13 @@ enum AuthGateSelfTest {
         try primary.readChallenge()
         try expect(primary.hostCapabilities.contains(.fileTransfer) && primary.hostCapabilities.contains(.peripherals),
                    "the primary display's listener advertises files and controllers")
+        try expect(primary.hostCapabilities.contains(.phoneApprovalSetup), "and phone approval setup")
         primary.close()
         let secondary = bench.connect(port1, "secondary challenge")
         try secondary.readChallenge()
         try expect(!secondary.hostCapabilities.contains(.fileTransfer) && !secondary.hostCapabilities.contains(.peripherals),
                    "a secondary display's listener advertises neither files nor controllers")
+        try expect(!secondary.hostCapabilities.contains(.phoneApprovalSetup), "nor phone approval setup")
         try expect(secondary.hostCapabilities.contains(.deviceApproval), "it still advertises device approval")
         secondary.close()
         print("PASS only the primary display's listener advertises file transfer and game controllers")
