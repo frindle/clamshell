@@ -308,7 +308,8 @@ final class PhoneApprovalSetupTests: XCTestCase {
         let secrets = keychain(SystemKeychainCalls(), key: integrityKey)
         XCTAssertTrue(secrets.has(service: service, account: account))
         for value in [userKey, appToken] { // over the other program's item, then over our own
-            XCTAssertTrue(secrets.save(value, service: service, account: account))
+            // Without the save, the read below would wait for an answer to a dialog.
+            guard secrets.save(value, service: service, account: account) else { return XCTFail("not saved") }
             XCTAssertEqual(secrets.secret(service: service, account: account), value)
         }
         let seen = try security("find-generic-password")

@@ -28,7 +28,14 @@ struct SystemKeychainCalls: KeychainCalls {
         return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess ? out : nil
     }
     func add(_ item: [String: Any]) -> OSStatus { SecItemAdd(item as CFDictionary, nil) }
-    func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
+    /// SecItemDelete refuses an item that a program of another name made, such
+    /// as `security`. The older call has no such check.
+    func delete(_ query: [String: Any]) -> OSStatus {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecInvalidOwnerEdit,
+              let item = copy(query.merging([kSecReturnRef as String: true]) { $1 }) else { return status }
+        return SecKeychainItemDelete(item as! SecKeychainItem)
+    }
 }
 
 /// The two Keychain items. macOS lets only the build that made an item read
