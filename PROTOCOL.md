@@ -772,8 +772,9 @@ PHONE_APPROVAL_STATUS (host → client) is UTF-8 JSON
 `{"appTokenSaved":bool,"baseURL":"https://host[:port]" or "","enabled":bool,"userKeySaved":bool}`:
 whether each key is saved, never a key. The host sends it after HOST_INFO to a
 device that may set things up, and as the answer to a setup from one, then with
-`"result"`: `"saved"`, `"notSaved"` (the Keychain did not take a key; the other
-one may have been saved, the address and switch were not) or `"refused"` (bad
+`"result"`: `"saved"`, `"notSaved"` (the Keychain did not take a key, and an
+older one it was replacing may be gone; the other key may have been saved, the
+address and switch were not) or `"refused"` (bad
 content, nothing changed). Without `"saved"` the client must not report success.
 
 The command line still works instead of the screens:

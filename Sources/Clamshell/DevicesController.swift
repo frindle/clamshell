@@ -573,8 +573,9 @@ final class DevicesController: NSObject {
     @objc private func resetIntegrityKey() {
         guard confirm("Reset the device protection key?",
                       "The key that protects the device list cannot be read. Resetting makes a new one. "
-                          + "Every device has to ask for approval again, and a saved \"approval is off\" "
-                          + "setting is lost. Try Again first if you can.",
+                          + "Every device has to ask for approval again, a saved \"approval is off\" "
+                          + "setting is lost, and the Pushover keys for phone approval have to be entered "
+                          + "again. Try Again first if you can.",
                       action: "Reset Key", destructive: true) else { return }
         if !auth.resetIntegrityKey(userConfirmed: true) { couldNotUseKey() }
         refresh()

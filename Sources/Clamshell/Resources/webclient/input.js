@@ -180,6 +180,14 @@ export function encodeMouseRelative(dx, dy) {
   return frameMessage(INPUT.MOUSE_RELATIVE, concatBytes(f32(dx), f32(dy)));
 }
 
+/// Whether a mouse press should capture the pointer: only when the person
+/// turned "Capture mouse" on, the host takes relative movement, it is not
+/// already captured, and never in the attention view (the mouse must stay in
+/// the crop). A click alone never captures, in a window or in full screen.
+export function shouldCapturePointer({ wanted, attention, locked, caps = hostCaps }) {
+  return !!wanted && !attention && !locked && (caps & CAP.relativeMouse) !== 0;
+}
+
 /// A press or release where the host cursor is. Host needs relativeMouse.
 export function encodeButtonAtCursor(button, down) {
   return frameMessage(INPUT.MOUSE_BUTTON_AT_CURSOR, new Uint8Array([button, down ? 1 : 0]));
