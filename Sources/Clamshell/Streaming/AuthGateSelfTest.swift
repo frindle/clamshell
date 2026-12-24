@@ -30,6 +30,8 @@ enum AuthGateSelfTest {
     private static let port1: UInt16 = 5995
     /// A listener that starts no capture and no input (the interop host's setting).
     private static let portNoMedia: UInt16 = 5993
+    /// A listener as the login-window agent runs it.
+    private static let portLoginWindow: UInt16 = 5992
 
     private static func expect(_ ok: Bool, _ what: String) throws {
         if !ok { throw Failure("expected that \(what)") }
@@ -40,6 +42,22 @@ enum AuthGateSelfTest {
         let name: String
         var publicKey: Data { key.publicKey.x963Representation }
         var id: String { DeviceIdentity.id(ofPublicKey: publicKey) }
+    }
+
+    /// Stands in for the Keychain.
+    private final class FakeSecrets: SecretStore {
+        private let lock = NSLock()
+        private var items: [String: String] = [:]
+        private var saveWorks = true
+        func secret(service: String, account: String) -> String? { lock.withLock { items[account] } }
+        func save(_ value: String, service: String, account: String) -> Bool {
+            lock.withLock {
+                if saveWorks { items[account] = value }
+                return saveWorks
+            }
+        }
+        func setSaveWorks(_ works: Bool) { lock.withLock { saveWorks = works } }
+        var all: [String: String] { lock.withLock { items } }
     }
 
     // MARK: - A client
@@ -426,9 +444,20 @@ enum AuthGateSelfTest {
 
         let noMediaServer = StreamServer(source: .display(CGMainDisplayID()), port: portNoMedia, isPrimary: false,
                                          auth: auth, displayIndex: 0, loopbackOnly: true, startsMedia: false)
+        let primaryServer = StreamServer(source: .display(CGMainDisplayID()), port: port0, isPrimary: true,
+                                         auth: auth, displayIndex: 0, loopbackOnly: true)
+        let phoneSuite = "clamshell-auth-gate-selftest-\(UUID().uuidString)"
+        let phoneDefaults = UserDefaults(suiteName: phoneSuite)!, phoneSecrets = FakeSecrets()
+        defer { UserDefaults.standard.removePersistentDomain(forName: phoneSuite) }
+        let loginWindowServer = StreamServer(source: .display(CGMainDisplayID()), port: portLoginWindow, isPrimary: true,
+                                             auth: auth, displayIndex: 0, loopbackOnly: true, startsMedia: false)
+        loginWindowServer.acceptsLoginCredentials = true
+        for server in [primaryServer, loginWindowServer] {
+            server.phoneApprovalDefaults = phoneDefaults
+            server.phoneApprovalSecrets = phoneSecrets
+        }
         let servers = [
-            StreamServer(source: .display(CGMainDisplayID()), port: port0, isPrimary: true,
-                         auth: auth, displayIndex: 0, loopbackOnly: true),
+            primaryServer, loginWindowServer,
             StreamServer(source: .display(CGMainDisplayID()), port: port1, isPrimary: false,
                          auth: auth, displayIndex: 1, loopbackOnly: true),
             noMediaServer,
@@ -440,7 +469,9 @@ enum AuthGateSelfTest {
             try bench.waitForListener(port0)
             try bench.waitForListener(port1)
             try bench.waitForListener(portNoMedia)
+            try bench.waitForListener(portLoginWindow)
             try check(bench, noMediaServer: noMediaServer)
+            try checkPhoneApprovalSetup(bench, stateDir: stateDir, defaults: phoneDefaults, secrets: phoneSecrets)
             print("PASS: the gate let in only what the user approved")
         } catch let failure as Failure {
             print("FAIL: \(failure.what)")
@@ -786,13 +817,98 @@ enum AuthGateSelfTest {
         try primary.readChallenge()
         try expect(primary.hostCapabilities.contains(.fileTransfer) && primary.hostCapabilities.contains(.peripherals),
                    "the primary display's listener advertises files and controllers")
+        try expect(primary.hostCapabilities.contains(.phoneApprovalSetup), "and phone approval setup")
         primary.close()
         let secondary = bench.connect(port1, "secondary challenge")
         try secondary.readChallenge()
         try expect(!secondary.hostCapabilities.contains(.fileTransfer) && !secondary.hostCapabilities.contains(.peripherals),
                    "a secondary display's listener advertises neither files nor controllers")
+        try expect(!secondary.hostCapabilities.contains(.phoneApprovalSetup), "nor phone approval setup")
         try expect(secondary.hostCapabilities.contains(.deviceApproval), "it still advertises device approval")
         secondary.close()
         print("PASS only the primary display's listener advertises file transfer and game controllers")
+    }
+
+    /// 17. PHONE_APPROVAL_SETUP over real sessions: a trusted device's is
+    ///     stored and answered with what became of it. One from a device
+    ///     revoked by another process, from a device nobody approved, or on
+    ///     the login-window agent's listener changes nothing and gets no answer.
+    private static func checkPhoneApprovalSetup(_ bench: Bench, stateDir: URL, defaults: UserDefaults,
+                                                secrets: FakeSecrets) throws {
+        let store = bench.auth.store
+        let token = "FakeAppToken" + String(repeating: "0", count: 18)
+        let user = "FakeUserKey" + String(repeating: "1", count: 19)
+        let other = "OtherFakeKey" + String(repeating: "2", count: 18)
+        let setup = Data(#"{"v":1,"appToken":"\#(token)","userKey":"\#(user)","baseURL":"https://mac.example.com"}"#.utf8)
+        let change = Data(#"{"v":1,"userKey":"\#(other)"}"#.utf8)
+        func status(_ client: Client) throws -> [String: Any] {
+            let payload = try client.expectSecure(.phoneApprovalStatus)
+            let text = String(decoding: payload, as: UTF8.self)
+            try expect(![token, user, other].contains { text.contains($0) }, "the status carries no key")
+            return try JSONSerialization.jsonObject(with: payload) as? [String: Any] ?? [:]
+        }
+        func expectIgnored(_ client: Client, _ why: String) throws {
+            let before = secrets.all
+            try client.sendSecure(.phoneApprovalSetup, change)
+            try client.expectPing()
+            try client.expectNothing(for: 1.0, "a setup \(why) gets no answer")
+            try expect(secrets.all == before, "a setup \(why) changes nothing")
+        }
+
+        store.forgetRecentAdds()
+        let p = Device(name: "Selftest P")
+        let p1 = try bench.knock(port0, p, "P", capabilities: .phoneApprovalSetup)
+        try expect(store.decide(id: p.id, .approve, by: DeviceTrustStore.decidedOnHost, onlyIfWaiting: false) != nil,
+                   "the host can approve device P")
+        try p1.expectStatus(.accepted, skippingPending: true)
+        try p1.beginSession(display: 0)
+        let offered = try status(p1)
+        try expect(offered["appTokenSaved"] as? Bool == false && offered["result"] == nil, "nothing is set up yet")
+        try p1.sendSecure(.phoneApprovalSetup, setup)
+        let saved = try status(p1)
+        try expect(saved["result"] as? String == "saved" && saved["appTokenSaved"] as? Bool == true
+                   && saved["userKeySaved"] as? Bool == true, "a trusted device's setup is saved")
+        try expect(secrets.all == [PhoneApprovalConfig.appTokenAccount: token, PhoneApprovalConfig.userKeyAccount: user]
+                   && defaults.string(forKey: PhoneApprovalConfig.baseURLKey) == "https://mac.example.com",
+                   "the keys and the address are stored")
+        try p1.sendSecure(.phoneApprovalSetup, Data(#"{"v":1,"userKey":"short"}"#.utf8))
+        try expect(try status(p1)["result"] as? String == "refused", "a bad key is refused, and the device is told")
+
+        let l1 = try bench.enter(portLoginWindow, p, "P, login window", capabilities: .phoneApprovalSetup, display: 0)
+        try expect(l1.hostCapabilities.contains(.loginCredentials) && !l1.hostCapabilities.contains(.phoneApprovalSetup),
+                   "the login-window listener takes a login and offers no phone approval setup")
+        try expectIgnored(l1, "on the login-window listener")
+
+        secrets.setSaveWorks(false)
+        try p1.sendSecure(.phoneApprovalSetup, change)
+        let failed = try status(p1)
+        try expect(failed["result"] as? String == "notSaved" && failed["userKeySaved"] as? Bool == true,
+                   "a key that could not be stored is reported, though the old one is there")
+        try expect(secrets.all[PhoneApprovalConfig.userKeyAccount] == user, "the old key is still there")
+        secrets.setSaveWorks(true)
+
+        try expect(DeviceTrustStore(directory: stateDir, watch: false).revoke(id: p.id, by: "cli") != nil,
+                   "another process can revoke device P")
+        try expect(store.isTrusted(p.id), "this process has not heard of it")
+        let stored = secrets.all
+        try p1.sendSecure(.phoneApprovalSetup, change)
+        try p1.expectClosed("looking at the list for the setup showed that the device was revoked")
+        try expect(secrets.all == stored, "a setup from a device that was just revoked changes nothing")
+
+        bench.auth.overrideRequireApproval(false)
+        let q1 = try bench.enter(port0, Device(name: "Selftest Q"), "Q, not approved",
+                                 capabilities: .phoneApprovalSetup, display: 0)
+        try expectIgnored(q1, "from a device nobody approved")
+        let clear = bench.connect(port0, "setup in the clear")
+        try clear.readChallenge()
+        clear.send(StreamMessage.frame(type: .hello, payload: Data([streamProtocolVersion])))
+        let before = secrets.all
+        clear.send(StreamMessage.frame(type: .phoneApprovalSetup, payload: change))
+        clear.send(StreamMessage.frame(type: .ping))
+        try clear.expectClear(.ping)
+        try clear.expectNothing(for: 1.0, "a setup in the clear gets no answer")
+        try expect(secrets.all == before, "a setup in the clear changes nothing")
+        bench.auth.overrideRequireApproval(true)
+        print("PASS phone approval is set up only by a trusted device in its own session, and a failed save is reported")
     }
 }

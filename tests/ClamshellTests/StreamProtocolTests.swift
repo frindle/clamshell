@@ -226,7 +226,7 @@ final class StreamProtocolTests: XCTestCase {
             (.peripheralAttach, 0x50), (.peripheralStatus, 0x51), (.peripheralDetach, 0x52),
             (.peripheralInput, 0x53), (.peripheralOutput, 0x54),
             (.fileOffer, 0x58), (.fileAnswer, 0x59), (.fileData, 0x5A), (.fileEnd, 0x5B),
-            (.loginCredentials, 0x5C)]
+            (.loginCredentials, 0x5C), (.phoneApprovalSetup, 0x5D), (.phoneApprovalStatus, 0x5E)]
         for (t, v) in expected { XCTAssertEqual(t.rawValue, v) }
         // The cores carry their own type numbers; they must agree with the enum.
         XCTAssertEqual(FileTransfer.offerType, StreamMessageType.fileOffer.rawValue)

@@ -173,6 +173,15 @@ final class DevicesController: NSObject {
         refresh()
     }
 
+    private var phoneSetup: PhoneApprovalSetupWindowController?
+
+    @objc private func setUpPhoneApproval() {
+        if phoneSetup == nil { phoneSetup = PhoneApprovalSetupWindowController() }
+        NSApp.activate(ignoringOtherApps: true)
+        phoneSetup?.showWindow(nil)
+        phoneSetup?.window?.makeKeyAndOrderFront(nil)
+    }
+
     /// For the timers: the list has no event for a waiting device whose time
     /// ran out, and "asked 5 min ago" ages by itself.
     private func lookAgain() {
@@ -383,9 +392,10 @@ final class DevicesController: NSObject {
         let phone = item("Approve New Devices from a Phone (Pushover)", #selector(togglePhoneApproval))
         phone.state = PhoneApprovalConfig.isEnabled() ? .on : .off
         menu.addItem(phone)
+        menu.addItem(item("Set Up Phone Approval…", #selector(setUpPhoneApproval)))
         if PhoneApprovalConfig.isEnabled(), PhoneApprovalConfig.origin(
             UserDefaults.standard.string(forKey: PhoneApprovalConfig.baseURLKey) ?? "") == nil {
-            menu.addItem(note("Phone approval needs an https base URL (see PROTOCOL.md)"))
+            menu.addItem(note("Phone approval needs a web address: Set Up Phone Approval…"))
         }
         let unapproved = auth.unapprovedSessions()
         if unapproved > 0 {
@@ -563,8 +573,9 @@ final class DevicesController: NSObject {
     @objc private func resetIntegrityKey() {
         guard confirm("Reset the device protection key?",
                       "The key that protects the device list cannot be read. Resetting makes a new one. "
-                          + "Every device has to ask for approval again, and a saved \"approval is off\" "
-                          + "setting is lost. Try Again first if you can.",
+                          + "Every device has to ask for approval again, a saved \"approval is off\" "
+                          + "setting is lost, and the Pushover keys for phone approval have to be entered "
+                          + "again. Try Again first if you can.",
                       action: "Reset Key", destructive: true) else { return }
         if !auth.resetIntegrityKey(userConfirmed: true) { couldNotUseKey() }
         refresh()

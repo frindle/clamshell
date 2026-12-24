@@ -640,8 +640,14 @@ form.
   Phone (Pushover)" on in the Devices menu, each newly waiting device sends one
   Pushover notification with a one-time link (10 minutes, one device). The
   page shows the fingerprint to compare and decides only when Approve or Deny
-  is pressed. Set up: two Keychain items and an https base URL (PROTOCOL.md,
-  "Approval from a phone").
+  is pressed. Set it up on the Mac with Devices > "Set Up Phone Approval…"
+  (the Pushover application token, the user key and the https web address),
+  or from the browser client once signed in on a trusted device ("Phone
+  approval…" in its menu; it also offers a card while a key is missing). The
+  keys go to the Keychain only and are never shown again. The command line
+  still works instead (PROTOCOL.md, "Approval from a phone"):
+  `security add-generic-password -s clamshell-phone-approval -a pushover-app-token -w`
+  and the same with `-a pushover-user-key`.
 - **Clamshell replaces Apple Screen Sharing for remote access.** The Screen
   Sharing switch in System Settings (General > Sharing) is the one control: on,
   Clamshell serves; off, it refuses new sessions (clients are told remote

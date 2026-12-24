@@ -1,5 +1,5 @@
 /// Message type bytes. 0x40-0x4C are the v2 proposal, adopted; 0x70-0x85 are new in v3.
-/// 0x01-0x5C and 0x60-0x61 are v1 (StreamProtocol.swift) and are not repeated here.
+/// 0x01-0x5E and 0x60-0x61 are v1 (StreamProtocol.swift) and are not repeated here.
 /// Tests compare every value below against the real v1 enum.
 public enum DeskType: UInt8 {
     // Window handoff (v2 proposal, adopted)
@@ -120,7 +120,7 @@ public struct FilePromiseEntry: Equatable {
     public init(fileId: UInt32, name: String, size: UInt64) { self.fileId = fileId; self.name = name; self.size = size }
 }
 
-/// Capability bits (PROTOCOL.md "Capabilities"). Bits 0-8 are v1; the tests check this one against them.
+/// Capability bits (PROTOCOL.md "Capabilities"). Bits 0-8 and 10 are v1; the tests check this one against them.
 public enum DeskCapability {
     public static let appHost: UInt32 = 1 << 9
 }

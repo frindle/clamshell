@@ -114,6 +114,7 @@ export const CAP = {
   peripherals: 1 << 6,
   restart: 1 << 7,
   loginCredentials: 1 << 8,
+  phoneApprovalSetup: 1 << 10, // bit 9 (appHost) is not used by the web client
 };
 
 let hostCaps = 0;

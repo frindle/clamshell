@@ -109,7 +109,11 @@ ln -s /Applications dist/dmg-root/Applications
 # (.DS_Store: icon positions, view options), then convert to compressed
 # read-only for distribution. Standard hdiutil + osascript recipe.
 RW="dist/rw.dmg"
-hdiutil create -volname "${VOL}" -srcfolder dist/dmg-root -ov -format UDRW "${RW}" -quiet
+# -srcfolder alone leaves almost no free space, and the re-sign below writes into
+# the image ("internal error in Code Signing subsystem" when it runs out), so
+# size it at twice the content. The free space compresses away in the UDZO copy.
+RW_MB=$(( $(du -sm dist/dmg-root | cut -f1) * 2 + 16 ))
+hdiutil create -volname "${VOL}" -srcfolder dist/dmg-root -ov -format UDRW -size "${RW_MB}m" "${RW}" -quiet
 # No -nobrowse: Finder needs the volume mounted normally to script its window.
 hdiutil attach "${RW}" -noautoopen -quiet
 sleep 2   # give Finder a moment to register the volume

@@ -28,6 +28,10 @@ import {
 } from '/client/fullscreen.js';
 import { buildCredentialForm, loginPayload, loginProblem, LoginLimiter } from '/client/login.js';
 import {
+  PHONE_APPROVAL_SETUP, PHONE_APPROVAL_STATUS, PHONE_DISMISSED_KEY, answerText, buildPhoneForm, parseStatus,
+  phoneProblem, phoneSetupUI, setupPayload, startAddress, statusRows,
+} from '/client/phone.js';
+import {
   AuthFlow, KnownHosts, WEB_CAPS, hasWebCrypto, idbStore, memoryStore, loadDeviceKey, loadKnownHosts,
   saveKnownHosts, webDeviceName, normalizeAddress,
 } from '/client/auth.js';
@@ -55,7 +59,7 @@ const BRIDGE_PORT = { a: 5906, b: 5907, c: 5908 }[display];
 const T = {
   HELLO: 0x01, HELLO_ACK: 0x02, CLIENT_DISPLAYS: 0x03, STREAM_STATUS: 0x04, HOST_LOCK_STATE: 0x05,
   PING: 0x07, VIDEO_FRAME: 0x10, KEYFRAME_REQUEST: 0x11, AUDIO_FRAME: 0x13,
-  RESTART_REQUEST: 0x60, RESTART_RESULT: 0x61, LOGIN_CREDENTIALS: 0x5C,
+  RESTART_REQUEST: 0x60, RESTART_RESULT: 0x61, LOGIN_CREDENTIALS: 0x5C, PHONE_APPROVAL_SETUP, PHONE_APPROVAL_STATUS,
   MOUSE_MOVE: 0x20, MOUSE_BUTTON: 0x21, KEY: 0x22, SCROLL: 0x23, CLIPBOARD: 0x30,
 };
 
@@ -334,7 +338,7 @@ function onFlowAction(conn, a) {
     case 'state': renderAuthState(conn, a.state); break;
     case 'deliver': handle(a.type, a.payload); break;
     case 'change': applyKnownChange(conn, a.change); break;
-    case 'hostCapabilities': setHostCapabilities(a.bits); updateLoginButton(); updateCaptureButton(); break;
+    case 'hostCapabilities': setHostCapabilities(a.bits); updateLoginButton(); updateCaptureButton(); resetPhoneSetup(); break;
     case 'close': try { conn.sock.close(); } catch (e) { /* ignore */ } break;
     case 'end': onFlowEnd(conn, a.end, a.reason); break;
     default: break;
@@ -497,7 +501,10 @@ const authButtons = document.getElementById('authButtons');
 const authForget = document.getElementById('authForget');
 const unverifiedBanner = document.getElementById('unverifiedBanner');
 
-function hideCard() { authPanel.hidden = true; }
+function hideCard() {
+  authPanel.hidden = true;
+  authRows.replaceChildren(); // a form closed without sending leaves no key or password in the page
+}
 
 function showCard({ title, text, rows = [], buttons = [], forgetHostId = null }) {
   authTitle.textContent = title;
@@ -564,6 +571,7 @@ function userDisconnect() {
   setHostCapabilities(0);
   updateLoginButton();
   updateCaptureButton();
+  resetPhoneSetup();
   resetSessionState();
   hideCard();
   showStatus('Disconnected. Reload this page to connect again.');
@@ -727,6 +735,7 @@ async function handle(type, payload) {
       showCard({ title: 'Restart', text: texts[payload[0]] || texts[3], buttons: [['OK', false, hideCard]] });
       break;
     }
+    case T.PHONE_APPROVAL_STATUS: onPhoneStatus(payload); break;
     case T.STREAM_STATUS: {
       if (payload.length < 2) return;
       kbps = beU16(payload, 0);
@@ -1519,6 +1528,74 @@ loginBtn.addEventListener('click', () => {
       setTimeout(hideCard, 2500);
     },
   });
+});
+
+// Phone approval setup (phone.js). The keys go into the encrypted session and nowhere
+// else; only a "not now" answer is kept in this browser.
+const phoneBtn = document.getElementById('phoneBtn');
+const phoneCard = document.getElementById('phoneCard');
+let phoneStatus = null; // this session's PHONE_APPROVAL_STATUS: what is set, never a key
+let phoneAwaiting = false; // a setup was sent and the Mac has not answered yet
+let phoneTimer = 0;
+const PHONE_SENT = 'Sent. Waiting for the Mac to answer…';
+function phoneDismissed() {
+  try { const st = safeStorage(); return !!st && st.getItem(PHONE_DISMISSED_KEY) === '1'; } catch (e) { return false; }
+}
+function updatePhoneUI() {
+  const ui = phoneSetupUI(hostHas(CAP.phoneApprovalSetup), phoneStatus, phoneDismissed());
+  phoneBtn.hidden = !ui.menu;
+  phoneCard.classList.toggle('show', ui.card);
+}
+function resetPhoneSetup() { phoneStatus = null; phoneAwaiting = false; updatePhoneUI(); }
+function onPhoneStatus(payload) {
+  const s = hostHas(CAP.phoneApprovalSetup) ? parseStatus(payload) : null;
+  if (!s) return;
+  phoneStatus = s;
+  updatePhoneUI();
+  if (!phoneAwaiting || !s.result) return;
+  phoneAwaiting = false;
+  showCard({ title: 'Phone approval', text: answerText(s), rows: statusRows(s), buttons: [['OK', false, hideCard]] });
+}
+function showPhoneForm() {
+  if (!phoneStatus) return;
+  phoneCard.classList.remove('show');
+  const f = buildPhoneForm(document, {
+    address: startAddress(phoneStatus, location.origin), // an http page's origin is not used
+    enabled: phoneStatus.enabled,
+    onSubmit: (values) => {
+      const problem = phoneProblem(values);
+      const body = problem ? null : setupPayload(values);
+      if (!body) { authText.textContent = problem || 'The web address is too long.'; return false; }
+      if (!flow || !flow.isSecure || !ws || ws.readyState !== WebSocket.OPEN) { // send() would drop it silently
+        authText.textContent = 'Not connected to the Mac, so nothing was sent. Try again once it is back.';
+        return false;
+      }
+      send(frameMsg(T.PHONE_APPROVAL_SETUP, body)); // inside the encrypted session; never stored
+      phoneAwaiting = true;
+      authRows.replaceChildren(); // the fields leave the page with the keys
+      authText.textContent = PHONE_SENT;
+      clearTimeout(phoneTimer);
+      phoneTimer = setTimeout(() => {
+        if (phoneAwaiting && authText.textContent === PHONE_SENT) {
+          authText.textContent = 'No answer from the Mac, so the change may not be saved. Reload this page to see what the Mac has.';
+        }
+      }, 15000);
+      return true;
+    },
+  });
+  showCard({
+    title: 'Phone approval',
+    text: 'The Mac sends a Pushover notification with an approve link when a new device waits. The application token and user key are on pushover.net. Leave a key empty to keep the one the Mac has.',
+    rows: statusRows(phoneStatus), buttons: [['Close', true, hideCard]],
+  });
+  authRows.append(f.form);
+  f.appToken.focus();
+}
+phoneBtn.addEventListener('click', showPhoneForm);
+document.getElementById('phoneCardOpen').addEventListener('click', showPhoneForm);
+document.getElementById('phoneCardLater').addEventListener('click', () => {
+  try { const st = safeStorage(); if (st) st.setItem(PHONE_DISMISSED_KEY, '1'); } catch (e) { /* ignore */ }
+  phoneCard.classList.remove('show');
 });
 
 // MARK: - Offline shell (service worker)

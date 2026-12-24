@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // record anywhere to undo it (see CollapseCoordinator's doc comment).
         CollapseCoordinator.recoverOrphanedMirrors()
 
+        NSApp.mainMenu = MainMenu.make()
+
         // Leftovers from the last self-update (off the main thread: it can
         // be a few hundred MB of files).
         DispatchQueue.global(qos: .utility).async { UpdateInstaller.removeOldCopies() }
