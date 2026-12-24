@@ -127,16 +127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.rebuildMenu()
         }
         
-        // A stream client's size that macOS would not give: the destroy-and-create
-        // path always does. applyExternalCollapse is the same path a geometry change takes.
-        coordinator.onWrongShape = { [weak self] preset in
-            guard let self, self.streamCollapsed else { return }
-            self.coordinator.restore { [weak self] in
-                guard let self, RecreateFlow.shouldReapply(state: self.coordinator.state) else { return }
-                self.applyExternalCollapse(preset: preset, dual: false, fromStream: true)
-            }
-        }
-
         coordinator.onCollapseFailed = { [weak self] message in
             guard let self else { return }
             self.showCollapseFailureNotification(message: message)

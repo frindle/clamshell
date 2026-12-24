@@ -67,12 +67,6 @@ final class VirtualDisplayController {
     /// we didn't destroy ourselves (WindowServer reclaiming it).
     var onUnexpectedTermination: ((VirtualSlot) -> Void)?
 
-    /// Fired on the main queue when display A still has the wrong shape from the 3rd
-    /// check on: the owner destroys and creates it again. At most once per
-    /// requested size (`recreate`), so a size macOS cannot give never loops.
-    var onWrongShape: ((DisplayPreset) -> Void)?
-    private var recreate = RecreateBudget()
-
     /// Creates a virtual display in the given slot, retrying briefly off the
     /// caller's back (asyncAfter, never blocking the main thread). Creation
     /// can fail transiently if a display with the same vendor/product/serial
@@ -176,8 +170,9 @@ final class VirtualDisplayController {
             }
         }
 
-        // The descriptor limit and the mode width are both preset.pixelsWide, but
-        // with hiDPI on macOS runs that mode as points at 2x (DisplayShapePlan.expected).
+        // Descriptor limits and the display mode are both in pixels
+        // (maxPixelsWide == mode width == preset.pixelsWide) — verified
+        // consistent; points only appear via DisplayPreset's 2x mapping.
         let settings = Self.settings(for: preset)
 
         let newDisplay = CGVirtualDisplay(descriptor: descriptor)
@@ -239,64 +234,54 @@ final class VirtualDisplayController {
 
     // MARK: - HiDPI mode enforcement
 
-    /// Applying settings doesn't guarantee macOS runs the requested mode: it
-    /// may pick the 1x mode, async-restore a stale saved mode, or (in place,
-    /// for a size it has not seen) fall back to its own 1600x1200. Check now,
-    /// then every second for 6s (enforce, don't just set once), per slot; if
-    /// the shape is still wrong from the 3rd check on, ask for a re-create (no
-    /// switch has ever worked on this Mac, and a wrong mode never settled by itself).
+    /// Applying settings with hiDPI=1 doesn't guarantee macOS runs the
+    /// display at 2x — it may pick the 1x mode or async-restore a stale
+    /// saved mode a few seconds later. Assert the mode now, then re-check
+    /// every second for 6s (enforce, don't just set once), per slot.
     private func startHiDPIEnforcement(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot) {
-        if slot == .a { recreate.request(preset) }
-        assertHiDPIMode(id: id, preset: preset, slot: slot, giveUp: false)
+        assertHiDPIMode(id: id, preset: preset, slot: slot)
         hiDPITimers[slot]?.invalidate()
         var ticks = 0
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] t in
             guard let self, self.displays[slot] != nil else { t.invalidate(); return }
+            self.assertHiDPIMode(id: id, preset: preset, slot: slot)
             ticks += 1
-            if ticks >= 6 { t.invalidate(); self.hiDPITimers[slot] = nil }
-            self.assertHiDPIMode(id: id, preset: preset, slot: slot, giveUp: ticks >= 3)
+            if ticks >= 6 {
+                t.invalidate()
+                self.hiDPITimers[slot] = nil
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         hiDPITimers[slot] = timer
     }
 
-    private static func reported(_ m: CGDisplayMode) -> ReportedMode {
-        ReportedMode(width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight)
-    }
-
-    private func assertHiDPIMode(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot, giveUp: Bool) {
-        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue!] as CFDictionary
-        let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
-        let action = DisplayShapePlan.decide(
-            preset: preset, current: CGDisplayCopyDisplayMode(id).map(Self.reported),
-            modes: modes.map(Self.reported), giveUp: giveUp,
-            mayRecreate: slot == .a && recreate.mayRecreate(for: preset))
-        switch action {
-        case .keep:
-            break
-        case .wait:
-            let want = DisplayShapePlan.expected(for: preset)
-            clog("virtual display \(slot.rawValue) is not yet \(want.width)x\(want.height) points (\(modes.count) modes offered)")
-        case .switchTo(let i):
-            var config: CGDisplayConfigRef?
-            guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
-                clog("CGBeginDisplayConfiguration failed (mode switch \(slot.rawValue))")
-                return
-            }
-            let setErr = CGConfigureDisplayWithDisplayMode(cfg, id, modes[i], nil)
-            guard setErr == .success else {
-                CGCancelDisplayConfiguration(cfg)
-                clog("could not select the mode on virtual display \(slot.rawValue): error \(setErr.rawValue)")
-                return
-            }
-            let err = CGCompleteDisplayConfiguration(cfg, .permanently)
-            clog("switched virtual display \(slot.rawValue) to its \(preset.pointsWide)x\(preset.pointsHigh) mode: \(err == .success ? "ok" : "error \(err.rawValue)")")
-            // The stream rebuilt itself for the wrong size; make it look again.
-            if err == .success { StreamFleet.shared?.displaySizeChanged() }
-        case .recreate:
-            recreate.spend(for: preset)
-            clog("virtual display \(slot.rawValue) is still the wrong shape for \(preset.name) — creating it again")
-            onWrongShape?(preset)
+    private func assertHiDPIMode(id: CGDirectDisplayID, preset: DisplayPreset, slot: VirtualSlot) {
+        // In the HiDPI mode, pixel size is the preset's pixel size and point
+        // size (mode width/height) is half of it.
+        if let current = CGDisplayCopyDisplayMode(id),
+           current.pixelWidth == Int(preset.pixelsWide),
+           current.pixelHeight == Int(preset.pixelsHigh),
+           current.width == Int(preset.pointsWide) {
+            return // already in the intended HiDPI mode
         }
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue!] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode],
+              let target = modes.first(where: {
+                  $0.pixelWidth == Int(preset.pixelsWide)
+                      && $0.pixelHeight == Int(preset.pixelsHigh)
+                      && $0.width == Int(preset.pointsWide)
+                      && $0.height == Int(preset.pointsHigh)
+              }) else {
+            clog("no HiDPI mode \(preset.pointsWide)x\(preset.pointsHigh)@2x found on virtual display \(slot.rawValue)")
+            return
+        }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
+            clog("CGBeginDisplayConfiguration failed (HiDPI enforcement \(slot.rawValue))")
+            return
+        }
+        CGConfigureDisplayWithDisplayMode(cfg, id, target, nil)
+        let err = CGCompleteDisplayConfiguration(cfg, .permanently)
+        clog("re-asserted HiDPI mode on virtual display \(slot.rawValue): \(err == .success ? "ok" : "error \(err.rawValue)")")
     }
 }

@@ -728,16 +728,12 @@ form.
   5901 answering and a stream port bound) within 90 seconds.
 - **Start at Login is a launch agent that restarts the app after a crash**
   (not after a quit). Anyone who had it on is moved over once.
-- **The browser picture follows the window size.** After a window resize macOS
-  sometimes ran the Mac's display at 1600x1200 instead of the shape asked for,
-  which showed as black bars. Clamshell now checks the mode macOS actually
-  runs, switches to the right one, and as a last resort creates the display
-  again. The browser also reports a scale change (moving the window to another
-  monitor) as a resize.
 - **A click in the browser no longer captures the mouse.** The pointer used to
   stay trapped in the picture until Escape. It now only does that when you turn
   on the menu's "Capture mouse (Esc releases)" (off by default, remembered per
   browser, for games).
+- **Moving the browser to a monitor with another scale now counts as a
+  resize,** so the Mac's display follows it.
 
 ### 0.9.27 — 2026-11-20
 - **The browser client can run full screen with no app to install.**
