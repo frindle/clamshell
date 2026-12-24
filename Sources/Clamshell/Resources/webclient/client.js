@@ -18,7 +18,7 @@ import {
 } from '/client/hello.js';
 import {
   HeldKeys, reconnectDelay, shouldGiveUp, frameAction, ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue,
-  CAP, hostHas, setHostCapabilities, protocolButton, claimsButton,
+  CAP, hostHas, setHostCapabilities, protocolButton, claimsButton, shouldCapturePointer,
   encodeMouseMove, encodeMouseButton, encodeKey, encodeScroll, encodeMouseRelative, encodeButtonAtCursor,
 } from '/client/input.js';
 import { IDENTITY, clampView, pinchView, tapToNorm, touchMetrics } from '/client/zoom.js';
@@ -334,7 +334,7 @@ function onFlowAction(conn, a) {
     case 'state': renderAuthState(conn, a.state); break;
     case 'deliver': handle(a.type, a.payload); break;
     case 'change': applyKnownChange(conn, a.change); break;
-    case 'hostCapabilities': setHostCapabilities(a.bits); updateLoginButton(); break;
+    case 'hostCapabilities': setHostCapabilities(a.bits); updateLoginButton(); updateCaptureButton(); break;
     case 'close': try { conn.sock.close(); } catch (e) { /* ignore */ } break;
     case 'end': onFlowEnd(conn, a.end, a.reason); break;
     default: break;
@@ -563,6 +563,7 @@ function userDisconnect() {
   }
   setHostCapabilities(0);
   updateLoginButton();
+  updateCaptureButton();
   resetSessionState();
   hideCard();
   showStatus('Disconnected. Reload this page to connect again.');
@@ -1075,8 +1076,8 @@ canvas.addEventListener('pointerdown', (e) => {
   if (claimsButton(e.button)) e.preventDefault();
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   sendButton(button, true, normFromEvent(e));
-  // A mouse press captures the pointer when the host takes relative movement.
-  if (!attentionView && !pointerLocked && hostHas(CAP.relativeMouse) && canvas.requestPointerLock) { // never in the attention view: the mouse must stay in the crop
+  // A mouse press captures the pointer only when "Capture mouse" is on (a game).
+  if (shouldCapturePointer({ wanted: captureMouse, attention: attentionView, locked: pointerLocked }) && canvas.requestPointerLock) {
     try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (err) { /* ignore */ }
   }
 });
@@ -1131,6 +1132,11 @@ try {
   const v = window.localStorage.getItem(CTRL_KEY);
   if (v === '1' || v === '0') ctrlAsCmd = v === '1';
 } catch (e) { /* ignore */ }
+
+// "Capture mouse": off unless asked; remembered per browser. See the menu button.
+const MOUSE_KEY = 'clamshell.captureMouse';
+let captureMouse = false;
+try { captureMouse = window.localStorage.getItem(MOUSE_KEY) === '1'; } catch (e) { /* ignore */ }
 
 function cgFlags(e) {
   return modifierFlags({
@@ -1297,6 +1303,21 @@ canvas.addEventListener('pointerdown', () => menu.classList.remove('open'));
   });
   show();
 }
+
+// Capture mouse toggle: shown only when the host takes relative movement.
+const captureBtn = document.getElementById('captureBtn');
+function updateCaptureButton() {
+  captureBtn.hidden = attentionView || !hostHas(CAP.relativeMouse);
+  captureBtn.textContent = `Capture mouse (Esc releases): ${captureMouse ? 'on' : 'off'}`;
+}
+captureBtn.addEventListener('click', () => {
+  captureMouse = !captureMouse;
+  try { window.localStorage.setItem(MOUSE_KEY, captureMouse ? '1' : '0'); } catch (e) { /* ignore */ }
+  if (!captureMouse && document.pointerLockElement === canvas) document.exitPointerLock();
+  updateCaptureButton();
+  canvas.focus();
+});
+updateCaptureButton();
 
 // Full screen (fullscreen.js): a toggle where the browser allows it, plus
 // "Start in full screen"; on iPhone, how to add the page to the Home Screen.

@@ -135,6 +135,13 @@ export function attachResizeReporter(win, sendPayload, ms = 250, timers = global
     sendPayload(clientDisplaysPayload(win.innerWidth, win.innerHeight, win.devicePixelRatio, getPrefs ? getPrefs() : undefined));
   }, ms, timers);
   win.addEventListener('resize', handler);
+  // Moving to a monitor with another scale changes the device pixel size but
+  // fires no resize when the css size stays; the resolution query does fire.
+  const watchRatio = () => {
+    const query = win.matchMedia(`(resolution: ${win.devicePixelRatio}dppx)`);
+    query.addEventListener('change', () => { handler(); watchRatio(); }, { once: true });
+  };
+  if (typeof win.matchMedia === 'function') watchRatio();
   return handler;
 }
 

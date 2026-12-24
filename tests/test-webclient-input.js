@@ -1,7 +1,7 @@
 // Tests for Sources/Clamshell/Resources/webclient/input.js and audio.js
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { HeldKeys, isModifier, reconnectDelay, shouldGiveUp, frameAction } from '../Sources/Clamshell/Resources/webclient/input.js';
+import { HeldKeys, isModifier, reconnectDelay, shouldGiveUp, frameAction, shouldCapturePointer } from '../Sources/Clamshell/Resources/webclient/input.js';
 import { scheduleAt, AAC_CONFIG, audioSupported } from '../Sources/Clamshell/Resources/webclient/audio.js';
 
 test('a plain keyup releases just that key', () => {
@@ -236,4 +236,29 @@ test('browser keypad keys match the iOS KeyMap.swift keypad table', () => {
   for (const [hid, code] of Object.entries(hidToCode)) {
     assert.strictEqual(codeToMacVK[code], ios[hid], `${code} (HID 0x${Number(hid).toString(16)})`);
   }
+});
+
+test('a click captures the mouse only when asked, and never in the attention view', () => {
+  const caps = CAP.relativeMouse | CAP.textInput;
+  // Default (not asked): a click never captures, even though the host takes relative movement.
+  assert.strictEqual(shouldCapturePointer({ wanted: false, attention: false, locked: false, caps }), false);
+  assert.strictEqual(shouldCapturePointer({ wanted: undefined, attention: false, locked: false, caps }), false);
+  // Asked: captures.
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: false, caps }), true);
+  // Already captured: do not ask again.
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: true, caps }), false);
+  // The attention view keeps the mouse in the crop, whatever was chosen.
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: true, locked: false, caps }), false);
+  // A host without relativeMouse cannot use it.
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: false, caps: CAP.textInput }), false);
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: false, caps: 0 }), false);
+});
+
+test('shouldCapturePointer reads the host capabilities by default', () => {
+  setHostCapabilities(0);
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: false }), false);
+  setHostCapabilities(CAP.relativeMouse);
+  assert.strictEqual(shouldCapturePointer({ wanted: true, attention: false, locked: false }), true);
+  assert.strictEqual(shouldCapturePointer({ wanted: false, attention: false, locked: false }), false);
+  setHostCapabilities(0);
 });
