@@ -12,9 +12,8 @@
 # never as passed.
 #
 # -DesktopOnly is the other half: it runs only those desktop steps, plus the
-# two builds they need. CI runs this half on GitHub's windows-latest (it has a
-# virtual display) and the other half on our VM, so nothing waits for the VM's
-# screen.
+# two builds they need. CI uses neither switch: both of its machines have a
+# desktop, so it runs every step.
 #
 # Only one run at a time on a machine: the steps share ports, key stores and
 # the screen. A second run waits for the first.
