@@ -200,7 +200,7 @@ enum UpdateInstaller {
                     relaunch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                     relaunch.arguments = ["-n", dest]
                     try? relaunch.run()
-                    NSApp.terminate(nil)
+                    quitFromRunLoop()
                 }
             }
         }
