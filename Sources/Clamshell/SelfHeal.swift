@@ -112,7 +112,7 @@ enum SelfRelaunchGuard {
                 }
                 let pidString = app.map { String($0.processIdentifier) } ?? "?"
                 clog("self-relaunch: fresh instance launched (pid \(pidString)) — terminating this process now")
-                NSApp.terminate(nil)
+                quitFromRunLoop()
             }
         }
     }

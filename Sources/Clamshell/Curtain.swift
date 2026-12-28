@@ -279,7 +279,7 @@ final class Curtain {
             // launchd puts its job label here; only then does exiting non-zero bring us back.
             if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == SafeUpdate.agentLabel {
                 Self.exitNonZeroOnTerminate = true
-                NSApp.terminate(nil) // restores the collapse first, then exits 1
+                quitFromRunLoop() // restores the collapse first, then exits 1
             } else {
                 SelfRelaunchGuard.performRelaunch(reason: "curtain orphan window(s) on screen")
             }
