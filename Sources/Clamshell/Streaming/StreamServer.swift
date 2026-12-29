@@ -484,6 +484,11 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             // Keepalive from a client that was otherwise quiet: answer so the
             // path carries traffic both ways (a still screen sends no video).
             send(StreamMessage.frame(type: .ping, payload: Data()))
+            // The web client adds how many ms the path is running behind.
+            if payload.count >= 2 {
+                let behind = Int(payload[payload.startIndex]) << 8 | Int(payload[payload.startIndex + 1])
+                if behind >= 500 { stepBitrateDown(every: 2, "picture \(behind) ms behind") }
+            }
         case .keyframeRequest:
             encoder?.requestKeyframe()
         case .mouseMove, .mouseButton, .key, .scroll, .mouseRelative, .mouseButtonAtCursor, .text:
@@ -1121,15 +1126,15 @@ final class StreamServer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         send(StreamMessage.streamStatus(bitrateKbps: UInt16(min(bitrate / 1000, Int(UInt16.max)))))
     }
 
-    private func stepBitrateDown() {
+    private func stepBitrateDown(every: TimeInterval = 1, _ why: String = "send queue full, dropping frames") {
         let now = CFAbsoluteTimeGetCurrent()
         lastCongestionAt = now
-        guard bitrate > VideoEncoder.minBitrate, now - lastStepAt >= 1 else { return }
+        guard bitrate > VideoEncoder.minBitrate, now - lastStepAt >= every else { return }
         bitrate = max(bitrate / 2, VideoEncoder.minBitrate)
         lastStepAt = now
         encoder?.setBitrate(bitrate)
         sendStreamStatus()
-        clog("STREAM: congestion (send queue full, dropping frames) — bitrate down to \(bitrate / 1_000_000) Mbps")
+        clog("STREAM: congestion (\(why)) — bitrate down to \(bitrate / 1_000_000) Mbps")
     }
 
     private func maybeStepBitrateUp() {

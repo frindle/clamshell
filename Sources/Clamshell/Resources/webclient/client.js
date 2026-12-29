@@ -17,7 +17,7 @@ import {
   helloPayload, clientDisplaysPayload, attachResizeReporter, loadPrefs, savePrefs, normalizePrefs, parseSize, SIZE_PRESETS, pickCodec, parseLockState,
 } from '/client/hello.js';
 import {
-  HeldKeys, reconnectDelay, shouldGiveUp, frameAction, ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue,
+  HeldKeys, reconnectDelay, shouldGiveUp, frameAction, ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue, PathDelay,
   CAP, hostHas, setHostCapabilities, protocolButton, claimsButton, shouldCapturePointer,
   encodeMouseMove, encodeMouseButton, encodeKey, encodeScroll, encodeMouseRelative, encodeButtonAtCursor,
 } from '/client/input.js';
@@ -366,6 +366,7 @@ function onFlowEnd(conn, end, reason) {
 function resetSessionState() {
   decoder = null;
   kbps = 0;
+  pathDelay = new PathDelay();
   // The host has forgotten what we were holding; forget it here too.
   held.releaseAll();
   buttonsDown.clear();
@@ -482,8 +483,14 @@ function rawSend(sock, data) {
 
 // Keepalive (see input.js keepaliveDue). Old hosts skip the unknown type.
 setInterval(() => {
-  if (ws && ws.readyState === WebSocket.OPEN && keepaliveDue(Date.now(), lastSentAt)) send(frameMsg(T.PING));
+  if (ws && ws.readyState === WebSocket.OPEN && keepaliveDue(Date.now(), lastSentAt)) sendPing();
 }, 5000);
+
+let pathDelay = new PathDelay();
+function sendPing() {
+  const behind = Math.min(Math.round(pathDelay.next(performance.now())), 0xffff);
+  send(frameMsg(T.PING, new Uint8Array([behind >> 8, behind & 0xff])));
+}
 
 // The flow sends this when the session may start (sealed after a verified accept).
 function helloMessage() {
@@ -752,6 +759,7 @@ async function handle(type, payload) {
       break;
     }
     case T.PHONE_APPROVAL_STATUS: onPhoneStatus(payload); break;
+    case T.PING: pathDelay.echo(performance.now()); break;
     case T.STREAM_STATUS: {
       if (payload.length < 2) return;
       kbps = beU16(payload, 0);
@@ -1472,12 +1480,12 @@ setInterval(() => {
   const sent = videoBytes; videoBytes = 0;
   const open = ws && ws.readyState === WebSocket.OPEN;
   if (!open) { statsEl.textContent = 'Not connected'; qualityDot.style.background = '#c0392b'; return; }
-  if (!kbps) qualityDot.style.background = '#666';
+  if (kbps) sendPing(); else qualityDot.style.background = '#666';
   // What the video actually used this second. The encoder only spends up to
   // its ceiling when the picture changes a lot; a still screen costs little.
   const cap = kbps ? ` (cap ${Math.round(kbps / 1000)})` : '';
   const rate = ` · ${(sent * 8 / 1e6).toFixed(1)} Mbps${cap}`;
-  statsEl.textContent = videoW ? `${videoW}×${videoH} · ${fps} fps${rate}` : 'Connected';
+  statsEl.textContent = videoW ? `${videoW}×${videoH} · ${fps} fps${rate} · ${Math.round(pathDelay.rtt())} ms` : 'Connected';
   qualityDot.title = statsEl.textContent;
 }, 1000);
 

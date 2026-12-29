@@ -232,3 +232,24 @@ export const KEEPALIVE_IDLE_MS = 20000;
 export function keepaliveDue(now, lastSentAt, idleMs = KEEPALIVE_IDLE_MS) {
   return now - lastSentAt >= idleMs;
 }
+
+// ── Path delay ─────────────────────────────────────────────────────────
+// The host only sees its own send queue; video can pile up for seconds beyond
+// it (tunnel, slow Wi-Fi). Echoes come back in order, behind that video, so a
+// late echo is the pile-up. `next` gives how far behind the path is now, to
+// send with the ping; the host lowers the quality when it is large.
+export class PathDelay {
+  sent = [];
+  recent = []; // last 60 round trips; the smallest is the path with no pile-up
+  next(now) {
+    const rtt = Math.max(this.rtt(), this.sent.length ? now - this.sent[0] : 0);
+    this.sent.push(now);
+    return this.recent.length ? Math.max(0, rtt - Math.min(...this.recent)) : 0;
+  }
+  echo(now) {
+    if (!this.sent.length) return;
+    this.recent.push(now - this.sent.shift());
+    if (this.recent.length > 60) this.recent.shift();
+  }
+  rtt() { return this.recent.at(-1) ?? 0; }
+}
