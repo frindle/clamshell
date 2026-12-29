@@ -49,6 +49,7 @@ step_input() {
 step_login_sw() {
   node tests/test-webclient-login.js || return 1
   node tests/test-webclient-phone.js || return 1
+  node tests/test-webclient-tabs.js || return 1
   node tests/test-webclient-sw.js
 }
 
