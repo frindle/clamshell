@@ -307,6 +307,19 @@ test('client.js: closing the form leaves no key in the page', () => onPage((page
   assert.deepStrictEqual(page.byId('authRows').children, []);
 }));
 
+test('client.js: closing a card undims the picture, unless a status is showing', () => onPage((page) => {
+  const dimmed = () => page.byId('canvas').classes.has('stale');
+  page.status(missing);
+  page.showPhoneForm();
+  assert.ok(dimmed());
+  page.byId('authButtons').children[0].handlers.click();
+  assert.ok(!dimmed());
+  page.showPhoneForm();
+  page.byId('status').style.display = 'flex'; // the connection dropped behind the card
+  page.byId('authButtons').children[0].handlers.click();
+  assert.ok(dimmed());
+}));
+
 test('nothing in phone.js stores or prints a key', () => {
   const code = source('Sources/Clamshell/Resources/webclient/phone.js').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
   assert.doesNotMatch(code, /localStorage|sessionStorage|indexedDB|caches|document\.cookie|console\./);

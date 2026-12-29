@@ -503,6 +503,8 @@ const unverifiedBanner = document.getElementById('unverifiedBanner');
 
 function hideCard() {
   authPanel.hidden = true;
+  // showCard() dimmed the picture; drawFrame() only undims it when a status shows.
+  if (statusEl.style.display === 'none') canvas.classList.remove('stale');
   authRows.replaceChildren(); // a form closed without sending leaves no key or password in the page
 }
 
