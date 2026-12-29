@@ -90,7 +90,7 @@ test('audioSupported is false without WebCodecs (node)', () => {
 });
 
 // ── Ctrl acts as Cmd, keepalive ────────────────────────────────────────
-import { ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue, KEEPALIVE_IDLE_MS } from '../Sources/Clamshell/Resources/webclient/input.js';
+import { ctrlAsCmdDefault, remapKey, modifierFlags, keepaliveDue, KEEPALIVE_IDLE_MS, PathDelay } from '../Sources/Clamshell/Resources/webclient/input.js';
 
 test('ctrlAsCmdDefault: on for Windows and Linux, off for Mac and Android', () => {
   assert.strictEqual(ctrlAsCmdDefault({ platform: 'Win32' }), true);
@@ -124,6 +124,20 @@ test('keepaliveDue fires after the idle window and not before', () => {
   assert.strictEqual(keepaliveDue(1000, 1000), false);
   assert.strictEqual(keepaliveDue(1000 + KEEPALIVE_IDLE_MS - 1, 1000), false);
   assert.strictEqual(keepaliveDue(1000 + KEEPALIVE_IDLE_MS, 1000), true);
+});
+
+test('PathDelay reports how far the round trip is behind the best one', () => {
+  const p = new PathDelay();
+  assert.strictEqual(p.next(0), 0);       // nothing measured yet
+  p.echo(40);
+  assert.strictEqual(p.next(1000), 0);    // 40 ms is this path's normal
+  assert.strictEqual(p.next(2000), 960);  // still unanswered after 1 s
+  p.echo(2500);                           // the one sent at 1000: 1500 ms
+  assert.strictEqual(p.next(3000), 1460);
+  p.echo(3010); p.echo(3040);             // caught up: the last one took 40 ms
+  assert.strictEqual(p.next(4000), 0);
+  p.echo(4040); p.echo(4041);             // an echo nobody asked for is ignored
+  assert.strictEqual(p.rtt(), 40);
 });
 
 test('after a new HELLO_ACK (waitingForKey) deltas are skipped and the keyframe decodes', () => {

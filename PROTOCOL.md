@@ -53,7 +53,7 @@ framing survives any transport — the parser accepts arbitrary byte chunks.)
 | 0x04 | STREAM_STATUS    | host → client | currentBitrateKbps(2 BE) — see "Connection quality" |
 | 0x05 | HOST_LOCK_STATE  | host → client | locked(1: 0/1) [, native(1: 0/1)] — see "Lock screen fallback" |
 | 0x06 | CURSOR_POS       | host → client | x(Float32 BE), y(Float32 BE) — normalized 0..1 in this display's source-frame space; see "Cursor-follow auto-pan" |
-| 0x07 | PING             | both | empty. Keepalive: the browser client sends one after 20 s of sending nothing; the host echoes it. Hosts older than 0.9.23 skip it as an unknown type |
+| 0x07 | PING             | both | empty, or u16. Keepalive: the browser client sends one after 20 s of sending nothing; the host echoes it, empty. While video runs the browser client sends one a second with a u16: how many ms the round trip is behind this session's best. At 500 or more the host halves the bitrate, at most every 2 s. Hosts older than 0.9.23 skip it as an unknown type |
 | 0x08 | AUTH_CHALLENGE   | host → client | first message on every connection — see "Device authentication and encrypted session" |
 | 0x09 | AUTH_RESPONSE    | client → host | device key, device name, signature |
 | 0x0A | AUTH_RESULT      | host → client | status(1) and the host's signature; repeats while the device waits for approval |
