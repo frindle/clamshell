@@ -556,6 +556,19 @@ function renderForget(hostId) {
   authForget.replaceChildren(link);
 }
 
+// The Mac serves one viewer per display. Two tabs left open used to take it from each other every
+// few seconds, forever: now the one that gets in tells the others, and they stop.
+// shortcut: same browser only, when two devices are seen fighting have the Mac say it.
+const tabs = typeof BroadcastChannel === 'undefined' ? null
+  : new BroadcastChannel(`clamshell-${attentionView ? 'attention' : display}`);
+if (tabs) {
+  tabs.onmessage = () => {
+    if (!wantConnection) return;
+    userDisconnect();
+    showStatus('Clamshell is open in another tab or window. Reload this page to use it here.');
+  };
+}
+
 // Stops trying for good, as the Cancel and Close buttons of the cards do.
 function userDisconnect() {
   wantConnection = false;
@@ -677,6 +690,7 @@ function renderAuthState(conn, s) {
 }
 
 function onConnected() {
+  if (tabs) tabs.postMessage('in use here');
   hideCard();
   showStatus('Connected — waiting for video…');
 }
